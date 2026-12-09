@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 import {
   AESEncryptionKey,
   AESSealedData,
@@ -13,6 +14,22 @@ const ENCRYPTION_KEY = 'TaskManager_offline_encryption_key';
 const LEGACY_MIGRATION_KEY = 'TaskManager_encrypted_migration_complete';
 const LEGACY_KEYS = ['@TaskManager:tasks', '@TaskManager:categories', '@TaskManager:user'];
 let encryptionKeyPromise;
+
+// Web fallback pentru SecureStore (nu există în browser)
+const secureStoreGet = async (key) => {
+  if (Platform.OS === 'web') {
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+  return SecureStore.getItemAsync(key);
+};
+
+const secureStoreSet = async (key, value) => {
+  if (Platform.OS === 'web') {
+    try { localStorage.setItem(key, value); } catch {}
+    return;
+  }
+  return SecureStore.setItemAsync(key, value);
+};
 
 export const DEFAULT_CATEGORIES = [
   { id: '1', name: 'Muncă', color: '#4A90E2', icon: '💼' },
@@ -106,12 +123,18 @@ async function migrateLegacyData(userId, currentData) {
 async function getEncryptionKey() {
   if (!encryptionKeyPromise) {
     encryptionKeyPromise = (async () => {
-      let keyHex = await SecureStore.getItemAsync(ENCRYPTION_KEY);
+      let keyHex = await secureStoreGet(ENCRYPTION_KEY);
       if (!keyHex) {
-        const key = await AESEncryptionKey.generate(256);
-        keyHex = await key.encoded('hex');
-        await SecureStore.setItemAsync(ENCRYPTION_KEY, keyHex);
+        if (Platform.OS === 'web') {
+          keyHex = Array.from(crypto.getRandomValues(new Uint8Array(32)))
+            .map((b) => b.toString(16).padStart(2, '0')).join('');
+        } else {
+          const key = await AESEncryptionKey.generate(256);
+          keyHex = await key.encoded('hex');
+        }
+        await secureStoreSet(ENCRYPTION_KEY, keyHex);
       }
+      if (Platform.OS === 'web') return keyHex;
       return await AESEncryptionKey.import(keyHex, 'hex');
     })();
   }
@@ -124,15 +147,26 @@ async function getEncryptionKey() {
 }
 
 async function readEncrypted(key) {
-  const encryptedHex = await AsyncStorage.getItem(key);
-  if (!encryptedHex) return null;
-  const encryptionKey = await getEncryptionKey();
-  const sealedData = AESSealedData.fromCombined(hexToBytes(encryptedHex));
-  const plaintext = await aesDecryptAsync(sealedData, encryptionKey, { output: 'bytes' });
-  return JSON.parse(bytesToUtf8(plaintext));
+  const stored = await AsyncStorage.getItem(key);
+  if (!stored) return null;
+  if (Platform.OS === 'web') {
+    try { return JSON.parse(stored); } catch { return null; }
+  }
+  try {
+    const encryptionKey = await getEncryptionKey();
+    const sealedData = AESSealedData.fromCombined(hexToBytes(stored));
+    const plaintext = await aesDecryptAsync(sealedData, encryptionKey, { output: 'bytes' });
+    return JSON.parse(bytesToUtf8(plaintext));
+  } catch {
+    return null;
+  }
 }
 
 async function writeEncrypted(key, value) {
+  if (Platform.OS === 'web') {
+    await AsyncStorage.setItem(key, JSON.stringify(value));
+    return;
+  }
   const encryptionKey = await getEncryptionKey();
   const sealedData = await aesEncryptAsync(utf8Bytes(JSON.stringify(value)), encryptionKey);
   await AsyncStorage.setItem(key, bytesToHex(await sealedData.combined()));

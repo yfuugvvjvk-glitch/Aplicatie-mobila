@@ -107,15 +107,15 @@ export default function AddTaskScreen({ navigation, route }) {
     }
   };
 
-  const onDateChange = (_, selectedDate) => {
+  const onDateChange = (event, selectedDate) => {
+    if (Platform.OS === "android") setShowDatePicker(false);
+    if (event.type === "dismissed") return;
     if (selectedDate instanceof Date && !Number.isNaN(selectedDate.getTime())) {
-      // Normalizăm la miezul nopții local pentru a evita probleme de fus orar
       const normalized = new Date(selectedDate);
-      normalized.setHours(12, 0, 0, 0); // prânz local — sigur în orice fus orar
+      normalized.setHours(12, 0, 0, 0);
       setDueDate(normalized);
       setSaveError("");
     }
-    if (Platform.OS === "android") setShowDatePicker(false);
   };
 
   const onDateDismiss = () => {
@@ -236,39 +236,77 @@ export default function AddTaskScreen({ navigation, route }) {
         return (
           <View style={styles.field}>
             <Text style={styles.label}>{field.label}</Text>
-            <View style={styles.dateRow}>
-              <TouchableOpacity
-                style={styles.dateBtn}
-                onPress={() => setShowDatePicker(true)}
-                accessibilityRole="button"
-                accessibilityLabel="Alege data scadentă"
-              >
-                <Text style={styles.dateIcon}>📅</Text>
-                <Text style={dueDate ? styles.dateBtnText : styles.datePlaceholder}>
-                  {dueDate ? formatDateDisplay(dueDate) : "Alege o dată..."}
-                </Text>
-              </TouchableOpacity>
-              {dueDate && (
+            {Platform.OS === 'web' ? (
+              // Pe web folosim input HTML type=date cu picker nativ din browser
+              <View style={styles.dateRow}>
+                <View style={[styles.dateBtn, { flex: 1 }]}>
+                  <Text style={styles.dateIcon}>📅</Text>
+                  <input
+                    type="date"
+                    value={dueDate ? dueDate.toISOString().substring(0, 10) : ''}
+                    min={new Date().toISOString().substring(0, 10)}
+                    onChange={(e) => {
+                      if (!e.target.value) { setDueDate(null); return; }
+                      const d = new Date(e.target.value);
+                      if (!isNaN(d.getTime())) {
+                        d.setHours(12, 0, 0, 0);
+                        setDueDate(d);
+                      }
+                    }}
+                    style={{
+                      flex: 1,
+                      border: 'none',
+                      outline: 'none',
+                      fontSize: 15,
+                      color: dueDate ? '#2C3E6B' : '#9BA8C0',
+                      backgroundColor: 'transparent',
+                      cursor: 'pointer',
+                    }}
+                  />
+                </View>
+                {dueDate && (
+                  <TouchableOpacity
+                    style={styles.dateClearBtn}
+                    onPress={() => setDueDate(null)}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.dateClearText}>✕</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            ) : (
+              // Pe Android/iOS folosim DateTimePicker nativ
+              <View style={styles.dateRow}>
                 <TouchableOpacity
-                  style={styles.dateClearBtn}
-                  onPress={() => setDueDate(null)}
+                  style={styles.dateBtn}
+                  onPress={() => setShowDatePicker(true)}
                   accessibilityRole="button"
-                  accessibilityLabel="Șterge data scadentă"
+                  accessibilityLabel="Alege data scadentă"
                 >
-                  <Text style={styles.dateClearText}>✕</Text>
+                  <Text style={styles.dateIcon}>📅</Text>
+                  <Text style={dueDate ? styles.dateBtnText : styles.datePlaceholder}>
+                    {dueDate ? formatDateDisplay(dueDate) : "Alege o dată..."}
+                  </Text>
                 </TouchableOpacity>
-              )}
-            </View>
-            {showDatePicker && (
+                {dueDate && (
+                  <TouchableOpacity
+                    style={styles.dateClearBtn}
+                    onPress={() => setDueDate(null)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Șterge data scadentă"
+                  >
+                    <Text style={styles.dateClearText}>✕</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+            {showDatePicker && Platform.OS !== 'web' && (
               <DateTimePicker
                 value={dueDate || new Date()}
                 mode="date"
                 display={Platform.OS === "ios" ? "inline" : "default"}
-                onValueChange={onDateChange}
-                onDismiss={onDateDismiss}
+                onChange={onDateChange}
                 minimumDate={new Date()}
-                locale="ro-RO"
-                accessibilityLabel="Calendar alegere dată scadentă"
               />
             )}
             {showDatePicker && Platform.OS === "ios" && (

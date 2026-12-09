@@ -9,6 +9,7 @@ import {
   ScrollView,
   TouchableOpacity,
   Alert,
+  Platform,
 } from 'react-native';
 import { useTask } from '../context/TaskContext';
 
@@ -57,6 +58,15 @@ export default function TaskDetailScreen({ navigation, route }) {
   };
 
   const handleDelete = () => {
+    if (Platform.OS === 'web') {
+      // window.confirm funcționează pe web
+      if (window.confirm(`Ești sigur că vrei să ștergi "${task.title}"?`)) {
+        deleteTask(task.id).then(() => navigation.goBack()).catch((error) => {
+          window.alert(error.message || 'Task-ul nu a putut fi șters.');
+        });
+      }
+      return;
+    }
     Alert.alert(
       'Șterge task',
       `Ești sigur că vrei să ștergi "${task.title}"?`,

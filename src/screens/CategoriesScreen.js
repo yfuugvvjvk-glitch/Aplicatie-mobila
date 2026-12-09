@@ -13,6 +13,7 @@ import {
   Alert,
   Modal,
   StatusBar,
+  Platform,
 } from 'react-native';
 import { generateId } from '../utils/uuid';
 import { useTask } from '../context/TaskContext';
@@ -179,7 +180,7 @@ export default function CategoriesScreen({ navigation }) {
         keyExtractor={(item) => item.id}
         numColumns={2}
         key="categories-grid-2col"
-        columnWrapperStyle={{ gap: 12 }}
+        columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={styles.grid}
         renderItem={({ item }) => {
           const count = getFilteredTasks(item.id).length;
@@ -213,7 +214,10 @@ export default function CategoriesScreen({ navigation }) {
               <View style={styles.cardActions}>
                 <TouchableOpacity
                   style={styles.editBtn}
-                  onPress={(e) => { e.stopPropagation(); openEditModal(item); }}
+                  onPress={(e) => {
+                    if (e && e.stopPropagation) e.stopPropagation();
+                    openEditModal(item);
+                  }}
                   accessibilityRole="button"
                   accessibilityLabel={`Editează categoria ${item.name}`}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -223,7 +227,10 @@ export default function CategoriesScreen({ navigation }) {
                 {!isDefault && (
                   <TouchableOpacity
                     style={styles.deleteBtn}
-                    onPress={(e) => { e.stopPropagation(); handleDeleteCategory(item); }}
+                    onPress={(e) => {
+                      if (e && e.stopPropagation) e.stopPropagation();
+                      handleDeleteCategory(item);
+                    }}
                     accessibilityRole="button"
                     accessibilityLabel={`Șterge categoria ${item.name}`}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -333,12 +340,14 @@ const styles = StyleSheet.create({
   },
   addCatBtnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   grid: { paddingHorizontal: 16, paddingBottom: 24 },
+  columnWrapper: { justifyContent: 'space-between', marginBottom: 0 },
   catCard: {
     flex: 1,
     backgroundColor: '#fff',
     borderRadius: 16,
     padding: 16,
     marginBottom: 12,
+    marginHorizontal: 6,
     borderTopWidth: 4,
     shadowColor: '#2C3E6B',
     shadowOffset: { width: 0, height: 2 },
