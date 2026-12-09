@@ -244,7 +244,10 @@ export default function ProfileScreen({ navigation }) {
             <TouchableOpacity
               key={t.id}
               style={styles.urgentCard}
-              onPress={() => navigation.navigate('TaskDetail', { taskId: t.id })}
+              onPress={() => navigation.navigate('Home', {
+                screen: 'TaskDetail',
+                params: { taskId: t.id },
+              })}
               accessibilityRole="button"
             >
               <Text style={styles.urgentTitle}>{t.title}</Text>

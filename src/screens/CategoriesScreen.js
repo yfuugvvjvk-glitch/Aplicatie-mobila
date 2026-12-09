@@ -141,7 +141,10 @@ export default function CategoriesScreen({ navigation }) {
             <TaskCard
               task={item}
               category={selectedCategory}
-              onPress={() => navigation.navigate('TaskDetail', { taskId: item.id })}
+              onPress={() => navigation.navigate('Home', {
+                screen: 'TaskDetail',
+                params: { taskId: item.id },
+              })}
             />
           )}
           contentContainerStyle={{ padding: 16 }}
@@ -175,6 +178,7 @@ export default function CategoriesScreen({ navigation }) {
         data={categories}
         keyExtractor={(item) => item.id}
         numColumns={2}
+        key="categories-grid-2col"
         columnWrapperStyle={{ gap: 12 }}
         contentContainerStyle={styles.grid}
         renderItem={({ item }) => {
