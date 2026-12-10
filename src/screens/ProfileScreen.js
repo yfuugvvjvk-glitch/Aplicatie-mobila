@@ -361,7 +361,17 @@ export default function ProfileScreen({ navigation }) {
           </>
         )}
 
-        {/* Buton delogare */}
+        {/* Buton Editor Formular */}
+      <TouchableOpacity
+        style={styles.editorBtn}
+        onPress={() => navigation.navigate('SchemaEditor')}
+        accessibilityRole="button"
+        accessibilityLabel="Deschide editorul de formular"
+      >
+        <Text style={styles.editorBtnText}>🎛️ Editor formular (Low-code)</Text>
+      </TouchableOpacity>
+
+      {/* Buton delogare */}
         <TouchableOpacity
           style={styles.logoutBtn}
           onPress={handleLogout}
@@ -615,7 +625,7 @@ const styles = StyleSheet.create({
   catStatCount: { fontSize: 11, color: "#9BA8C0" },
   logoutBtn: {
     margin: 20,
-    marginTop: 24,
+    marginTop: 8,
     backgroundColor: "#FDECEA",
     borderRadius: 14,
     paddingVertical: 15,
@@ -624,6 +634,18 @@ const styles = StyleSheet.create({
     borderColor: "#F5B7B1",
   },
   logoutText: { color: "#E74C3C", fontWeight: "700", fontSize: 15 },
+  editorBtn: {
+    margin: 20,
+    marginTop: 24,
+    marginBottom: 8,
+    backgroundColor: '#E8EDFF',
+    borderRadius: 14,
+    paddingVertical: 15,
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: '#4A6CF7',
+  },
+  editorBtnText: { color: '#4A6CF7', fontWeight: '700', fontSize: 15 },
   modalOverlay: {
     flex: 1,
     justifyContent: "center",

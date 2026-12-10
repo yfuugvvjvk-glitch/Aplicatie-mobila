@@ -8,6 +8,11 @@ import {
 } from '../utils/storage';
 import { getSyncErrorMessage, saveOfflineChange, syncUserData } from '../services/sync';
 import {
+  scheduleTaskNotification,
+  cancelTaskNotification,
+  requestNotificationPermission,
+} from '../services/notifications';
+import {
   DEMO_USER_ID,
   endDemoSession,
   getDemoSessionName,
@@ -246,15 +251,34 @@ export const TaskProvider = ({ children }) => {
     refreshData(state.user.id);
   };
 
-  const addTask = (task) => mutate('task', 'upsert', task, {
-    type: ACTIONS.ADD_TASK,
-    payload: task,
-  });
+  const addTask = (task) => {
+    // Programează notificare dacă task-ul are reminder și dată scadentă
+    if (task.hasReminder && task.dueDate) {
+      requestNotificationPermission().then((granted) => {
+        if (granted) scheduleTaskNotification(task);
+      });
+    }
+    return mutate('task', 'upsert', task, {
+      type: ACTIONS.ADD_TASK,
+      payload: task,
+    });
+  };
 
-  const updateTask = (task) => mutate('task', 'upsert', task, {
-    type: ACTIONS.UPDATE_TASK,
-    payload: task,
-  });
+  const updateTask = (task) => {
+    // Re-programează notificarea la modificare
+    if (task.hasReminder && task.dueDate) {
+      requestNotificationPermission().then((granted) => {
+        if (granted) scheduleTaskNotification(task);
+      });
+    } else if (task.notificationId) {
+      // Anulează dacă reminder-ul a fost dezactivat
+      cancelTaskNotification(task.notificationId);
+    }
+    return mutate('task', 'upsert', task, {
+      type: ACTIONS.UPDATE_TASK,
+      payload: task,
+    });
+  };
 
   const deleteTask = (id) => mutate('task', 'delete', { id }, {
     type: ACTIONS.DELETE_TASK,

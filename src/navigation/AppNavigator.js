@@ -18,6 +18,7 @@ import CategoriesScreen from '../screens/CategoriesScreen';
 import ProfileScreen from '../screens/ProfileScreen';
 import AddTaskScreen from '../screens/AddTaskScreen';
 import TaskDetailScreen from '../screens/TaskDetailScreen';
+import SchemaEditorScreen from '../screens/SchemaEditorScreen';
 
 const Tab = createBottomTabNavigator();
 const Stack = createStackNavigator();
@@ -50,6 +51,13 @@ function HomeStack() {
           headerTitleStyle: { fontWeight: '700' },
           headerShadowVisible: false,
         })}
+      />
+      <Stack.Screen
+        name="SchemaEditor"
+        component={SchemaEditorScreen}
+        options={{
+          headerShown: false,
+        }}
       />
     </Stack.Navigator>
   );
