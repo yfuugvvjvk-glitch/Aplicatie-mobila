@@ -48,6 +48,8 @@ export default function AddTaskScreen({ navigation, route }) {
   });
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [hasReminder, setHasReminder] = useState(existingTask?.hasReminder || false);
+  const [reminderMinutesBefore, setReminderMinutesBefore] = useState(existingTask?.reminderMinutesBefore ?? 0);
+  const [reminderRecurrence, setReminderRecurrence] = useState(existingTask?.reminderRecurrence || 'none');
   const [errors, setErrors] = useState({});
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -86,6 +88,8 @@ export default function AddTaskScreen({ navigation, route }) {
       categoryId,
       dueDate: dueDate ? dueDate.toISOString() : null,
       hasReminder,
+      reminderMinutesBefore,
+      reminderRecurrence,
       completed: existingTask?.completed || false,
       createdAt: existingTask?.createdAt || new Date().toISOString(),
       completedAt: existingTask?.completedAt || null,
@@ -321,18 +325,91 @@ export default function AddTaskScreen({ navigation, route }) {
         );
       case "reminder":
         return (
-          <View style={styles.reminderRow}>
-            <View>
-              <Text style={styles.label}>{field.label}</Text>
-              <Text style={styles.reminderSub}>Marchează task-ul pentru urmărire</Text>
+          <View style={styles.field}>
+            {/* Toggle principal reminder */}
+            <View style={styles.reminderRow}>
+              <View>
+                <Text style={styles.label}>{field.label}</Text>
+                <Text style={styles.reminderSub}>
+                  {hasReminder ? 'Notificare activă 🔔' : 'Fără notificare'}
+                </Text>
+              </View>
+              <Switch
+                value={hasReminder}
+                onValueChange={setHasReminder}
+                trackColor={{ false: "#D0D8F0", true: "#4A6CF7" }}
+                thumbColor={hasReminder ? "#fff" : "#f4f3f4"}
+                accessibilityLabel={field.label}
+              />
             </View>
-            <Switch
-              value={hasReminder}
-              onValueChange={setHasReminder}
-              trackColor={{ false: "#D0D8F0", true: "#4A6CF7" }}
-              thumbColor={hasReminder ? "#fff" : "#f4f3f4"}
-              accessibilityLabel={field.label}
-            />
+
+            {/* Opțiuni avansate — afișate doar când reminder e activ */}
+            {hasReminder && (
+              <View style={styles.reminderOptions}>
+                {/* Timp înainte */}
+                <Text style={styles.reminderOptionLabel}>⏱️ Notifică cu:</Text>
+                <View style={styles.reminderTimeRow}>
+                  {[
+                    { key: 0, label: 'La ora 9:00' },
+                    { key: 30, label: '30 min' },
+                    { key: 60, label: '1 oră' },
+                    { key: 1440, label: '1 zi' },
+                    { key: 2880, label: '2 zile' },
+                  ].map((opt) => (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[
+                        styles.reminderTimeChip,
+                        reminderMinutesBefore === opt.key && styles.reminderTimeChipActive,
+                      ]}
+                      onPress={() => setReminderMinutesBefore(opt.key)}
+                    >
+                      <Text style={[
+                        styles.reminderTimeText,
+                        reminderMinutesBefore === opt.key && styles.reminderTimeTextActive,
+                      ]}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                {/* Recurență */}
+                <Text style={[styles.reminderOptionLabel, { marginTop: 10 }]}>🔄 Recurență:</Text>
+                <View style={styles.reminderTimeRow}>
+                  {[
+                    { key: 'none', label: 'O dată' },
+                    { key: 'daily', label: 'Zilnic' },
+                    { key: 'permanent', label: 'Permanent' },
+                  ].map((opt) => (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[
+                        styles.reminderTimeChip,
+                        reminderRecurrence === opt.key && styles.reminderTimeChipActive,
+                      ]}
+                      onPress={() => setReminderRecurrence(opt.key)}
+                    >
+                      <Text style={[
+                        styles.reminderTimeText,
+                        reminderRecurrence === opt.key && styles.reminderTimeTextActive,
+                      ]}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                {/* Explicație recurență */}
+                <Text style={styles.reminderRecurrenceNote}>
+                  {reminderRecurrence === 'daily'
+                    ? '📅 Vei primi notificare în fiecare zi până la finalizare'
+                    : reminderRecurrence === 'permanent'
+                    ? '🔁 Notificare permanentă — nu dispare până o marchezi'
+                    : '🔔 Notificare unică la data scadentă'}
+                </Text>
+              </View>
+            )}
           </View>
         );
       default:
@@ -494,11 +571,54 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
     borderRadius: 14,
     padding: 16,
-    marginBottom: 24,
+    marginBottom: 4,
     borderWidth: 1.5,
     borderColor: "#D0D8F0",
   },
   reminderSub: { fontSize: 12, color: "#7B8AB8", marginTop: 2 },
+  reminderOptions: {
+    backgroundColor: "#F8FAFF",
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: "#E8EDFF",
+  },
+  reminderOptionLabel: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#5A6A9A",
+    marginBottom: 8,
+  },
+  reminderTimeRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  reminderTimeChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+    borderWidth: 1.5,
+    borderColor: "#D0D8F0",
+    backgroundColor: "#fff",
+  },
+  reminderTimeChipActive: {
+    backgroundColor: "#4A6CF7",
+    borderColor: "#4A6CF7",
+  },
+  reminderTimeText: {
+    fontSize: 13,
+    color: "#5A6A9A",
+    fontWeight: "600",
+  },
+  reminderTimeTextActive: { color: "#fff" },
+  reminderRecurrenceNote: {
+    fontSize: 12,
+    color: "#7B8AB8",
+    marginTop: 10,
+    lineHeight: 18,
+  },
   saveBtn: {
     backgroundColor: "#4A6CF7",
     borderRadius: 14,

@@ -69,50 +69,77 @@ export async function scheduleTaskNotification(task) {
   if (!task.dueDate || !task.hasReminder) return null;
 
   const dueDate = new Date(task.dueDate);
-  // Programăm notificarea cu 1 oră înainte de miezul zilei scadente
-  const notifyAt = new Date(dueDate);
-  notifyAt.setHours(9, 0, 0, 0); // 09:00 în ziua scadentă
+  const minutesBefore = task.reminderMinutesBefore ?? 0;
+  const recurrence = task.reminderRecurrence || 'none';
 
-  // Dacă data a trecut, nu programăm
+  // Calculăm ora notificării
+  let notifyAt;
+  if (minutesBefore === 0) {
+    // La ora 9:00 în ziua scadentă
+    notifyAt = new Date(dueDate);
+    notifyAt.setHours(9, 0, 0, 0);
+  } else {
+    // Cu X minute înainte de miezul zilei scadente (12:00)
+    notifyAt = new Date(dueDate);
+    notifyAt.setHours(12, 0, 0, 0);
+    notifyAt = new Date(notifyAt.getTime() - minutesBefore * 60 * 1000);
+  }
+
   if (notifyAt <= new Date()) return null;
 
   if (Platform.OS === 'web') {
-    // Web — folosim setTimeout pentru sesiunea curentă (nu persistă după reload)
     const msUntil = notifyAt.getTime() - Date.now();
-    if (msUntil > 0 && msUntil < 24 * 60 * 60 * 1000) {
-      // Programăm doar dacă e în mai puțin de 24h
-      const timerId = setTimeout(() => {
+    if (msUntil > 0) {
+      const notify = () => {
         if (Notification.permission === 'granted') {
-          new Notification(`⏰ Task scadent: ${task.title}`, {
-            body: `Termenul limită este astăzi!`,
+          new Notification(`⏰ ${task.title}`, {
+            body: minutesBefore === 0
+              ? 'Task scadent astăzi!'
+              : `Scadent în ${minutesBefore >= 1440 ? `${minutesBefore/1440} zi(le)` : `${minutesBefore} minute`}`,
             icon: '/assets/icon.png',
           });
         }
-      }, msUntil);
+        // Recurență zilnică pe web
+        if (recurrence === 'daily') {
+          setTimeout(notify, 24 * 60 * 60 * 1000);
+        }
+      };
+      const timerId = setTimeout(notify, msUntil);
       return `web-${timerId}`;
     }
     return null;
   }
 
   if (!Notifications) return null;
-
   const hasPermission = await requestNotificationPermission();
   if (!hasPermission) return null;
 
   try {
+    // Configurare trigger în funcție de recurență
+    let trigger;
+    if (recurrence === 'daily') {
+      trigger = {
+        hour: notifyAt.getHours(),
+        minute: notifyAt.getMinutes(),
+        repeats: true,
+      };
+    } else {
+      trigger = { date: notifyAt };
+    }
+
     const notificationId = await Notifications.scheduleNotificationAsync({
       content: {
-        title: `⏰ Task scadent: ${task.title}`,
-        body: task.description
-          ? `${task.description.substring(0, 80)}...`
-          : 'Termenul limită este astăzi!',
+        title: `⏰ ${task.title}`,
+        body: minutesBefore === 0
+          ? 'Task scadent astăzi!'
+          : `Scadent în ${minutesBefore >= 1440 ? `${minutesBefore/1440} zi(le)` : `${minutesBefore} minute`}`,
         sound: true,
         priority: Notifications.AndroidNotificationPriority.HIGH,
+        // Permanent = nu se șterge la tap pe Android
+        ...(recurrence === 'permanent' ? { sticky: true, autoDismiss: false } : {}),
         data: { taskId: task.id },
       },
-      trigger: {
-        date: notifyAt,
-      },
+      trigger,
     });
     return notificationId;
   } catch (error) {
