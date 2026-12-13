@@ -1,2 +1,5 @@
 [functions.task-summary]
 verify_jwt = true
+
+[functions.notification-dispatch]
+verify_jwt = false

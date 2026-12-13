@@ -13,7 +13,6 @@ import {
   Alert,
   Modal,
   StatusBar,
-  Platform,
 } from 'react-native';
 import { generateId } from '../utils/uuid';
 import { useTask } from '../context/TaskContext';
@@ -24,13 +23,17 @@ const ICONS = ['💼','🏠','💪','📚','🛒','🎯','🎨','🏋️','✈�
 
 const EMPTY_FORM = { name: '', color: COLORS[0], icon: ICONS[0] };
 
-export default function CategoriesScreen({ navigation }) {
+export default function CategoriesScreen({ navigation, route }) {
   const { categories, addCategory, updateCategory, deleteCategory, tasks, getFilteredTasks } = useTask();
   const [modalVisible, setModalVisible] = useState(false);
   const [editingCategory, setEditingCategory] = useState(null); // null = adăugare, obiect = editare
-  const [selectedCategoryId, setSelectedCategoryId] = useState(null);
+  const [localSelectedCategoryId, setLocalSelectedCategoryId] = useState(null);
+  const selectedCategoryId = route?.params?.categoryId || localSelectedCategoryId;
   const [form, setForm] = useState(EMPTY_FORM);
   const [nameError, setNameError] = useState('');
+  const [pendingDeleteCategory, setPendingDeleteCategory] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deletingCategory, setDeletingCategory] = useState(false);
 
   // ─── Deschide modal pentru adăugare ──────────────────────────────────────────
   const openAddModal = () => {
@@ -83,29 +86,22 @@ export default function CategoriesScreen({ navigation }) {
 
   // ─── Ștergere categorie cu confirmare ────────────────────────────────────────
   const handleDeleteCategory = (category) => {
-    const count = tasks.filter((t) => t.categoryId === category.id).length;
-    const message = count > 0
-      ? `Această categorie conține ${count} task${count !== 1 ? '-uri' : ''}. Task-urile vor rămâne fără categorie.`
-      : 'Ești sigur că vrei să ștergi această categorie?';
-    Alert.alert(
-      `Șterge "${category.name}"`,
-      message,
-      [
-        { text: 'Anulează', style: 'cancel' },
-        {
-          text: 'Șterge',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              // deleteCategory din context dezasociază task-urile și șterge categoria
-              await deleteCategory(category.id);
-            } catch (error) {
-              Alert.alert('Eroare', error.message || 'Categoria nu a putut fi ștearsă.');
-            }
-          },
-        },
-      ]
-    );
+    setDeleteError('');
+    setPendingDeleteCategory(category);
+  };
+
+  const confirmDeleteCategory = async () => {
+    if (!pendingDeleteCategory || deletingCategory) return;
+    setDeletingCategory(true);
+    setDeleteError('');
+    try {
+      await deleteCategory(pendingDeleteCategory.id);
+      setPendingDeleteCategory(null);
+    } catch (error) {
+      setDeleteError(error.message || 'Categoria nu a putut fi ștearsă.');
+    } finally {
+      setDeletingCategory(false);
+    }
   };
 
   const selectedCategory = selectedCategoryId
@@ -123,7 +119,10 @@ export default function CategoriesScreen({ navigation }) {
         <View style={[styles.catHeader, { backgroundColor: selectedCategory.color }]}>
           <TouchableOpacity
             style={styles.backBtn}
-            onPress={() => setSelectedCategoryId(null)}
+            onPress={() => {
+              setLocalSelectedCategoryId(null);
+              navigation.setParams({ categoryId: null });
+            }}
             accessibilityRole="button"
             accessibilityLabel="Înapoi la categorii"
           >
@@ -166,13 +165,13 @@ export default function CategoriesScreen({ navigation }) {
       <View style={styles.headerRow}>
         <Text style={styles.screenTitle}>Categorii</Text>
         <TouchableOpacity
-          style={styles.addCatBtn}
-          onPress={openAddModal}
-          accessibilityRole="button"
-          accessibilityLabel="Adaugă categorie nouă"
-        >
-          <Text style={styles.addCatBtnText}>+ Adaugă</Text>
-        </TouchableOpacity>
+            style={styles.addCatBtn}
+            onPress={openAddModal}
+            accessibilityRole="button"
+            accessibilityLabel="Adaugă categorie nouă"
+          >
+            <Text style={styles.addCatBtnText}>+ Adaugă</Text>
+          </TouchableOpacity>
       </View>
 
       <FlatList
@@ -188,36 +187,36 @@ export default function CategoriesScreen({ navigation }) {
           // Categoriile default (id 1-5) nu pot fi șterse
           const isDefault = ['1','2','3','4','5'].includes(item.id);
           return (
-            <TouchableOpacity
+            <View
               style={[styles.catCard, { borderTopColor: item.color }]}
-              onPress={() => setSelectedCategoryId(item.id)}
-              accessibilityRole="button"
-              accessibilityLabel={`Categoria ${item.name}, ${count} task-uri`}
             >
-              <Text style={styles.catIcon}>{item.icon}</Text>
-              <Text style={styles.catName}>{item.name}</Text>
-              <View style={styles.catStats}>
-                <Text style={styles.catCount}>{count} total</Text>
-                <Text style={[styles.catDone, { color: item.color }]}>{completed} ✓</Text>
-              </View>
-              {count > 0 && (
-                <View style={styles.progressBar}>
-                  <View
-                    style={[
-                      styles.progressFill,
-                      { width: `${(completed / count) * 100}%`, backgroundColor: item.color },
-                    ]}
-                  />
+              <TouchableOpacity
+                onPress={() => setLocalSelectedCategoryId(item.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`Categoria ${item.name}, ${count} task-uri`}
+              >
+                <Text style={styles.catIcon}>{item.icon}</Text>
+                <Text style={styles.catName}>{item.name}</Text>
+                <View style={styles.catStats}>
+                  <Text style={styles.catCount}>{count} total</Text>
+                  <Text style={[styles.catDone, { color: item.color }]}>{completed} ✓</Text>
                 </View>
-              )}
+                {count > 0 && (
+                  <View style={styles.progressBar}>
+                    <View
+                      style={[
+                        styles.progressFill,
+                        { width: `${(completed / count) * 100}%`, backgroundColor: item.color },
+                      ]}
+                    />
+                  </View>
+                )}
+              </TouchableOpacity>
               {/* Butoane editare / ștergere */}
               <View style={styles.cardActions}>
                 <TouchableOpacity
                   style={styles.editBtn}
-                  onPress={(e) => {
-                    if (e && e.stopPropagation) e.stopPropagation();
-                    openEditModal(item);
-                  }}
+                  onPress={() => openEditModal(item)}
                   accessibilityRole="button"
                   accessibilityLabel={`Editează categoria ${item.name}`}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -227,10 +226,7 @@ export default function CategoriesScreen({ navigation }) {
                 {!isDefault && (
                   <TouchableOpacity
                     style={styles.deleteBtn}
-                    onPress={(e) => {
-                      if (e && e.stopPropagation) e.stopPropagation();
-                      handleDeleteCategory(item);
-                    }}
+                    onPress={() => handleDeleteCategory(item)}
                     accessibilityRole="button"
                     accessibilityLabel={`Șterge categoria ${item.name}`}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -239,7 +235,7 @@ export default function CategoriesScreen({ navigation }) {
                   </TouchableOpacity>
                 )}
               </View>
-            </TouchableOpacity>
+            </View>
           );
         }}
       />
@@ -312,6 +308,47 @@ export default function CategoriesScreen({ navigation }) {
               </TouchableOpacity>
               <TouchableOpacity style={styles.saveModalBtn} onPress={handleSave}>
                 <Text style={styles.saveModalText}>{editingCategory ? 'Salvează' : 'Adaugă'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={!!pendingDeleteCategory}
+        animationType="fade"
+        transparent
+        onRequestClose={() => {
+          if (!deletingCategory) setPendingDeleteCategory(null);
+        }}
+      >
+        <View style={styles.deleteModalOverlay}>
+          <View style={styles.deleteModalCard}>
+            <Text style={styles.modalTitle}>
+              Șterge „{pendingDeleteCategory?.name}”?
+            </Text>
+            <Text style={styles.deleteModalMessage}>
+              {tasks.some((task) => task.categoryId === pendingDeleteCategory?.id)
+                ? 'Task-urile din această categorie vor rămâne fără categorie.'
+                : 'Această acțiune nu poate fi anulată.'}
+            </Text>
+            {deleteError ? <Text style={styles.deleteError}>{deleteError}</Text> : null}
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.cancelModalBtn}
+                onPress={() => setPendingDeleteCategory(null)}
+                disabled={deletingCategory}
+              >
+                <Text style={styles.cancelModalText}>Anulează</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.deleteConfirmBtn}
+                onPress={confirmDeleteCategory}
+                disabled={deletingCategory}
+              >
+                <Text style={styles.saveModalText}>
+                  {deletingCategory ? 'Se șterge...' : 'Șterge'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -398,6 +435,12 @@ const styles = StyleSheet.create({
   emptyIcon: { fontSize: 48, marginBottom: 12 },
   emptyText: { color: '#7B8AB8', fontSize: 15 },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  deleteModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   modalCard: {
     backgroundColor: '#fff',
     borderTopLeftRadius: 24,
@@ -405,7 +448,16 @@ const styles = StyleSheet.create({
     padding: 24,
     paddingBottom: 36,
   },
+  deleteModalCard: {
+    width: '90%',
+    maxWidth: 420,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    padding: 24,
+  },
   modalTitle: { fontSize: 20, fontWeight: '800', color: '#2C3E6B', marginBottom: 20 },
+  deleteModalMessage: { color: '#5A6A9A', fontSize: 14, lineHeight: 21, marginBottom: 20 },
+  deleteError: { color: '#E74C3C', fontSize: 13, marginBottom: 12 },
   label: { fontSize: 13, fontWeight: '600', color: '#5A6A9A', marginBottom: 8 },
   input: {
     borderWidth: 1.5,
@@ -462,6 +514,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 12,
     backgroundColor: '#4A6CF7',
+  },
+  deleteConfirmBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    alignItems: 'center',
+    borderRadius: 12,
+    backgroundColor: '#E74C3C',
   },
   saveModalText: { color: '#fff', fontWeight: '700', fontSize: 15 },
 });

@@ -1,27 +1,222 @@
 /**
- * Serviciu notificări locale — programează alerte la data scadentă a task-urilor
+ * Serviciu notificări locale pentru taskuri și doze de medicamente.
  * Funcționează pe Android și iOS. Pe web afișează o notificare browser dacă e permisă.
  */
 import { Platform } from 'react-native';
+import { formatMedicationDose, normalizeMedicationPlans } from '../utils/medicationPlans';
 
 // Importăm condițional — expo-notifications nu există pe web
 let Notifications = null;
 let Device = null;
+const webNotificationTimers = new Map();
+const androidChannelPromises = new Map();
+const MEDICATION_NOTIFICATION_WINDOW = 60;
+const MAX_WEB_NOTIFICATION_TIMEOUT = 2147483647;
 
 if (Platform.OS !== 'web') {
   Notifications = require('expo-notifications');
   Device = require('expo-device');
 }
 
-// Configurare canal Android
-if (Platform.OS === 'android' && Notifications) {
-  Notifications.setNotificationChannelAsync('taskmanager', {
-    name: 'TaskManager',
-    importance: Notifications.AndroidImportance.HIGH,
-    vibrationPattern: [0, 250, 250, 250],
-    lightColor: '#4A6CF7',
-    sound: true,
+async function ensureAndroidNotificationChannel(channelId = 'taskmanager', vibrate = true, sound = true) {
+  if (Platform.OS !== 'android' || !Notifications) return;
+  if (!androidChannelPromises.has(channelId)) {
+    const channelPromise = Notifications.setNotificationChannelAsync(channelId, {
+      name: channelId === 'taskmanager' ? 'TaskManager' : 'TaskManager alerte',
+      importance: Notifications.AndroidImportance.HIGH,
+      vibrationPattern: vibrate ? [0, 250, 250, 250] : [],
+      lightColor: '#4A6CF7',
+      sound: sound ? 'default' : null,
+    }).catch((error) => {
+      androidChannelPromises.delete(channelId);
+      throw error;
+    });
+    androidChannelPromises.set(channelId, channelPromise);
+  }
+  await androidChannelPromises.get(channelId);
+}
+
+function getLocalNotificationOptions(task) {
+  const methods = task.domainDetails?.notificationMethods || ['device'];
+  const usesDevice = methods.includes('device') || methods.includes('vibrate');
+  return {
+    shouldSchedule: usesDevice,
+    vibrate: usesDevice,
+    sound: false,
+    channelId: `taskmanager-device-${usesDevice ? 'vibrate' : 'silent'}`,
+  };
+}
+
+function showWebNotification(title, body) {
+  new Notification(title, { body, icon: '/icon-192.png' });
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    navigator.vibrate([0, 250, 250, 250]);
+  }
+}
+
+function scheduleWebNotificationAt(key, notifyAt, title, body) {
+  const previousTimer = webNotificationTimers.get(key);
+  if (previousTimer !== undefined) clearTimeout(previousTimer);
+
+  const notify = () => {
+    const remaining = notifyAt.getTime() - Date.now();
+    if (remaining > 0) {
+      const timerId = setTimeout(notify, Math.min(remaining, MAX_WEB_NOTIFICATION_TIMEOUT));
+      webNotificationTimers.set(key, timerId);
+      return;
+    }
+    webNotificationTimers.delete(key);
+    if ('Notification' in window && Notification.permission === 'granted') {
+      showWebNotification(title, body);
+    }
+  };
+  notify();
+  return `web-${webNotificationTimers.get(key)}`;
+}
+
+async function scheduleSubTaskNotifications(task, options) {
+  const scheduledIds = [];
+  const subTasks = (task.subTasks || []).filter((item) =>
+    typeof item !== 'string'
+      && !item.completed
+      && (item.kind === 'medication'
+        ? normalizeMedicationPlans(item.medication).some((medication) =>
+          medication.startDate && medication.endDate && medication.times.length,
+        )
+        : item.startsAt),
+  );
+  if (!options.shouldSchedule || !subTasks.length) return scheduledIds;
+  let scheduledMedicationCount = 0;
+
+  const hasPermission = await requestNotificationPermission();
+  if (!hasPermission) return scheduledIds;
+  await ensureAndroidNotificationChannel(options.channelId, options.vibrate, options.sound);
+
+  for (const subTask of subTasks) {
+    if (subTask.kind === 'medication') {
+      const medications = normalizeMedicationPlans(subTask.medication);
+      for (const medication of medications) {
+        const start = new Date(`${medication.startDate}T00:00:00`);
+        const end = new Date(`${medication.endDate}T23:59:59`);
+        const now = new Date();
+        if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < now) continue;
+        for (let day = new Date(Math.max(start.getTime(), new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime())); day <= end; day.setDate(day.getDate() + 1)) {
+          for (const time of medication.times) {
+            if (scheduledMedicationCount >= MEDICATION_NOTIFICATION_WINDOW) break;
+            const [hour, minute] = time.split(':').map(Number);
+            const notifyAt = new Date(day);
+            notifyAt.setHours(hour, minute, 0, 0);
+            if (notifyAt <= now) continue;
+            const body = `${formatMedicationDose(medication)} · ${task.title}`;
+            if (Platform.OS === 'web') {
+              if (!('Notification' in window) || Notification.permission !== 'granted') continue;
+              const key = `${task.id}:${subTask.id}:${medication.id}:${notifyAt.getTime()}`;
+              scheduledIds.push(scheduleWebNotificationAt(key, notifyAt, `💊 ${medication.name}`, body));
+            } else if (Notifications) {
+              const notificationId = await Notifications.scheduleNotificationAsync({
+                content: {
+                  title: `💊 ${medication.name}`,
+                  body,
+                  sound: options.sound,
+                  priority: Notifications.AndroidNotificationPriority.HIGH,
+                  data: { taskId: task.id, subTaskId: subTask.id, medicationId: medication.id },
+                },
+                trigger: {
+                  type: Notifications.SchedulableTriggerInputTypes.DATE,
+                  date: notifyAt,
+                  channelId: options.channelId,
+                },
+              });
+              scheduledIds.push(notificationId);
+            }
+            scheduledMedicationCount += 1;
+          }
+          if (scheduledMedicationCount >= MEDICATION_NOTIFICATION_WINDOW) break;
+        }
+        if (scheduledMedicationCount >= MEDICATION_NOTIFICATION_WINDOW) break;
+      }
+      continue;
+    }
+
+    const notifyAt = new Date(subTask.startsAt);
+    if (Number.isNaN(notifyAt.getTime()) || notifyAt <= new Date()) continue;
+    const body = `Începe subtaskul: ${subTask.title}`;
+    if (Platform.OS === 'web') {
+      if (!('Notification' in window) || Notification.permission !== 'granted') continue;
+      const key = `${task.id}:${subTask.id}:start`;
+      scheduledIds.push(scheduleWebNotificationAt(key, notifyAt, `⏰ ${task.title}`, body));
+    } else if (Notifications) {
+      const notificationId = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: `⏰ ${task.title}`,
+          body,
+          sound: options.sound,
+          priority: Notifications.AndroidNotificationPriority.HIGH,
+          data: { taskId: task.id, subTaskId: subTask.id },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: notifyAt,
+          channelId: options.channelId,
+        },
+      });
+      scheduledIds.push(notificationId);
+    }
+  }
+  return scheduledIds;
+}
+
+async function scheduleAutomaticDeadlineNotification(task, options) {
+  if (!task.dueDate || task.completed || !options.shouldSchedule) return null;
+  const deadline = new Date(task.dueDate);
+  if (Number.isNaN(deadline.getTime())) return null;
+
+  const notifyAt = new Date(deadline);
+  notifyAt.setHours(18, 0, 0, 0);
+  if (notifyAt <= new Date()) return null;
+
+  const hasPermission = await requestNotificationPermission();
+  if (!hasPermission) return null;
+  await ensureAndroidNotificationChannel(options.channelId, options.vibrate, options.sound);
+
+  const body = 'Termenul taskului este astăzi. Dacă nu ai terminat, actualizează termenul.';
+  if (Platform.OS === 'web') {
+    const key = `${task.id}:deadline`;
+    const previousTimer = webNotificationTimers.get(key);
+    if (previousTimer !== undefined) clearTimeout(previousTimer);
+
+    const notify = () => {
+      const remaining = notifyAt.getTime() - Date.now();
+      if (remaining > 0) {
+        const timerId = setTimeout(notify, Math.min(remaining, MAX_WEB_NOTIFICATION_TIMEOUT));
+        webNotificationTimers.set(key, timerId);
+        return;
+      }
+      webNotificationTimers.delete(key);
+      if ('Notification' in window && Notification.permission === 'granted') {
+        showWebNotification(`⏰ Termen-limită: ${task.title}`, body);
+      }
+    };
+    notify();
+    return `web-${webNotificationTimers.get(key)}`;
+  }
+
+  if (!Notifications) return null;
+  const notificationId = await Notifications.scheduleNotificationAsync({
+    content: {
+      title: `⏰ Termen-limită: ${task.title}`,
+      body,
+      sound: options.sound,
+      priority: Notifications.AndroidNotificationPriority.HIGH,
+      data: { taskId: task.id, deadline: true },
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      date: notifyAt,
+      channelId: options.channelId,
+    },
   });
+  return notificationId;
 }
 
 // Setează cum arată notificarea când aplicația e în prim-plan
@@ -54,6 +249,13 @@ export async function requestNotificationPermission() {
   // Pe simulator notificările nu funcționează complet
   if (!Device.isDevice) return false;
 
+  try {
+    await ensureAndroidNotificationChannel();
+  } catch (error) {
+    console.warn('Canalul de notificări Android nu a putut fi configurat:', error.message);
+    return false;
+  }
+
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
   if (existingStatus === 'granted') return true;
 
@@ -66,85 +268,76 @@ export async function requestNotificationPermission() {
  * Returnează ID-ul notificării sau null dacă nu s-a putut programa.
  */
 export async function scheduleTaskNotification(task) {
-  if (!task.dueDate || !task.hasReminder) return null;
-
-  const dueDate = new Date(task.dueDate);
-  const minutesBefore = task.reminderMinutesBefore ?? 0;
-  const recurrence = task.reminderRecurrence || 'none';
-
-  // Calculăm ora notificării
-  let notifyAt;
-  if (minutesBefore === 0) {
-    // La ora 9:00 în ziua scadentă
-    notifyAt = new Date(dueDate);
-    notifyAt.setHours(9, 0, 0, 0);
-  } else {
-    // Cu X minute înainte de miezul zilei scadente (12:00)
-    notifyAt = new Date(dueDate);
-    notifyAt.setHours(12, 0, 0, 0);
-    notifyAt = new Date(notifyAt.getTime() - minutesBefore * 60 * 1000);
-  }
-
-  if (notifyAt <= new Date()) return null;
-
-  if (Platform.OS === 'web') {
-    const msUntil = notifyAt.getTime() - Date.now();
-    if (msUntil > 0) {
-      const notify = () => {
-        if (Notification.permission === 'granted') {
-          new Notification(`⏰ ${task.title}`, {
-            body: minutesBefore === 0
-              ? 'Task scadent astăzi!'
-              : `Scadent în ${minutesBefore >= 1440 ? `${minutesBefore/1440} zi(le)` : `${minutesBefore} minute`}`,
-            icon: '/assets/icon.png',
-          });
+  const notificationOptions = getLocalNotificationOptions(task);
+  const deadlineNotificationId = await scheduleAutomaticDeadlineNotification(task, notificationOptions);
+  const subTaskNotificationIds = await scheduleSubTaskNotifications(task, notificationOptions);
+  if (task.reminderAt && task.hasReminder) {
+    const exactNotifyAt = new Date(task.reminderAt);
+    if (exactNotifyAt <= new Date()) return subTaskNotificationIds[0] || deadlineNotificationId;
+    if (!notificationOptions.shouldSchedule) return subTaskNotificationIds[0] || deadlineNotificationId;
+    if (Platform.OS === 'web') {
+      const key = `${task.id}:parent`;
+      const scheduleExactNotification = () => {
+        const remaining = exactNotifyAt.getTime() - Date.now();
+        if (remaining > 0) {
+          const timerId = setTimeout(
+            scheduleExactNotification,
+            Math.min(remaining, MAX_WEB_NOTIFICATION_TIMEOUT),
+          );
+          webNotificationTimers.set(key, timerId);
+          return;
         }
-        // Recurență zilnică pe web
-        if (recurrence === 'daily') {
-          setTimeout(notify, 24 * 60 * 60 * 1000);
+        webNotificationTimers.delete(key);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          showWebNotification(`⏰ ${task.title}`, 'Reminder exact configurat pentru acest task.');
         }
       };
-      const timerId = setTimeout(notify, msUntil);
-      return `web-${timerId}`;
+      scheduleExactNotification();
+      return `web-${webNotificationTimers.get(key)}`;
     }
-    return null;
+    if (Notifications) {
+      const hasPermission = await requestNotificationPermission();
+      if (!hasPermission) return null;
+      await ensureAndroidNotificationChannel(
+        notificationOptions.channelId,
+        notificationOptions.vibrate,
+        notificationOptions.sound,
+      );
+      const notificationId = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: `⏰ ${task.title}`,
+          body: 'Reminder exact configurat pentru acest task.',
+          sound: notificationOptions.sound,
+          priority: Notifications.AndroidNotificationPriority.HIGH,
+          data: { taskId: task.id },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: exactNotifyAt,
+          channelId: notificationOptions.channelId,
+        },
+      });
+      return notificationId;
+    }
   }
+  return subTaskNotificationIds[0] || deadlineNotificationId;
+}
 
-  if (!Notifications) return null;
-  const hasPermission = await requestNotificationPermission();
-  if (!hasPermission) return null;
-
-  try {
-    // Configurare trigger în funcție de recurență
-    let trigger;
-    if (recurrence === 'daily') {
-      trigger = {
-        hour: notifyAt.getHours(),
-        minute: notifyAt.getMinutes(),
-        repeats: true,
-      };
-    } else {
-      trigger = { date: notifyAt };
-    }
-
-    const notificationId = await Notifications.scheduleNotificationAsync({
-      content: {
-        title: `⏰ ${task.title}`,
-        body: minutesBefore === 0
-          ? 'Task scadent astăzi!'
-          : `Scadent în ${minutesBefore >= 1440 ? `${minutesBefore/1440} zi(le)` : `${minutesBefore} minute`}`,
-        sound: true,
-        priority: Notifications.AndroidNotificationPriority.HIGH,
-        // Permanent = nu se șterge la tap pe Android
-        ...(recurrence === 'permanent' ? { sticky: true, autoDismiss: false } : {}),
-        data: { taskId: task.id },
-      },
-      trigger,
-    });
-    return notificationId;
-  } catch (error) {
-    console.warn('Nu s-a putut programa notificarea:', error.message);
-    return null;
+export async function refreshTaskNotifications(tasks) {
+  for (const task of tasks) {
+    if (String(task.id).startsWith('demo-task-')) continue;
+    const hasSubTaskReminder = (task.subTasks || []).some((item) =>
+      typeof item !== 'string'
+        && !item.completed
+        && (item.kind === 'medication'
+          ? normalizeMedicationPlans(item.medication).some((medication) =>
+            medication.startDate && medication.endDate && medication.times.length,
+          )
+          : item.startsAt),
+    );
+    if ((!task.reminderAt || !task.hasReminder) && !hasSubTaskReminder && !task.dueDate) continue;
+    await cancelTaskNotifications(task.id);
+    await scheduleTaskNotification(task);
   }
 }
 
@@ -156,7 +349,11 @@ export async function cancelTaskNotification(notificationId) {
 
   if (Platform.OS === 'web') {
     if (notificationId.startsWith('web-')) {
-      clearTimeout(Number(notificationId.replace('web-', '')));
+      const timerId = Number(notificationId.replace('web-', ''));
+      clearTimeout(timerId);
+      for (const [taskId, scheduledId] of webNotificationTimers) {
+        if (scheduledId === timerId) webNotificationTimers.delete(taskId);
+      }
     }
     return;
   }
@@ -168,6 +365,29 @@ export async function cancelTaskNotification(notificationId) {
   } catch {
     // Ignorăm eroarea dacă notificarea nu mai există
   }
+}
+
+export async function cancelTaskNotifications(taskId) {
+  if (Platform.OS === 'web') {
+    for (const [key, timerId] of webNotificationTimers) {
+      if (key === taskId || key.startsWith(`${taskId}:`)) {
+        clearTimeout(timerId);
+        webNotificationTimers.delete(key);
+      }
+    }
+    return;
+  }
+  if (!Notifications) return;
+
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  const taskNotifications = scheduled.filter(
+    (notification) => notification.content.data?.taskId === taskId,
+  );
+  await Promise.all(
+    taskNotifications.map((notification) =>
+      Notifications.cancelScheduledNotificationAsync(notification.identifier)
+    ),
+  );
 }
 
 /**

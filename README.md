@@ -2,9 +2,9 @@
 
 ## 📌 Prezentare generală
 
-**TaskManager** este o aplicație mobilă cross-platform (Android/iOS) dezvoltată cu **React Native** și **Expo SDK 57**, ca proiect academic pentru cursul de Dezvoltare Aplicații Mobile.
+**TaskManager** este o aplicație cross-platform pentru Android, iOS și web, dezvoltată cu **React Native** și **Expo SDK 58**, ca proiect academic pentru cursul de Dezvoltare Aplicații Mobile.
 
-Aplicația permite utilizatorilor să gestioneze sarcini zilnice, să le organizeze pe categorii, să urmărească progresul și să vizualizeze statistici de productivitate.
+Aplicația permite utilizatorilor să gestioneze sarcini și remindere recurente, plus un jurnal de progres pentru sănătate, muncă și călătorii. Înregistrările includ dată/oră, durată, măsurători sau evaluare și note; graficele pot fi filtrate pe intervale de la o zi până la întregul istoric. Progresul task-urilor este agregat și pe categorii.
 
 ## 📄 Materiale pentru predare
 
@@ -12,7 +12,7 @@ Aplicația permite utilizatorilor să gestioneze sarcini zilnice, să le organiz
 - [Prezentare PowerPoint — TaskManager](./documentatie/TaskManager_Prezentare.pptx): sinteza proiectului pentru prezentarea orală.
 - [Discurs de prezentare — TaskManager](./documentatie/TaskManager_Discurs_Prezentare.docx): text de susținere de aproximativ 5 minute și repere pentru demonstrația live.
 
-Raportul, prezentarea și discursul sunt completate cu autorul **Petrescu Cristian** și data **5 noiembrie 2026**. Materialele evaluează separat fiecare criteriu și documentează atât aplicația Expo, cât și editorul vizual low-code și Edge Function serverless din această versiune hibridă.
+Raportul, prezentarea și discursul sunt completate cu autorul **Petrescu Cristian**, programul **Informatică** și anul **III**. Materialele disting funcțiile implementate de serviciile care necesită configurare externă și de dezvoltările viitoare.
 
 ---
 
@@ -21,7 +21,7 @@ Raportul, prezentarea și discursul sunt completate cu autorul **Petrescu Cristi
 ### Cerințe
 
 - Node.js LTS și Git instalate pe calculator.
-- Expo Go instalat pe telefon din Google Play sau App Store. Versiunea Expo Go trebuie să fie compatibilă cu Expo SDK 57 folosit de proiect.
+- Expo Go instalat pe telefon din Google Play sau App Store și compatibil cu Expo SDK 58 folosit de proiect.
 - Telefonul și calculatorul conectate la aceeași rețea Wi-Fi pentru conexiunea LAN.
 
 ### 1. Obține proiectul
@@ -48,7 +48,23 @@ npx expo lint
 
 ### 3. Alege modul de utilizare
 
-**Demo/local:** pornește aplicația și apasă „Continuă fără cont (demo)”. Nu ai nevoie de proiect Supabase sau de fișier `.env`. Sarcinile și categoriile rămân pe telefonul curent și nu se sincronizează cu alte dispozitive.
+**Demo/local:** pornește aplicația și apasă „Continuă fără cont (demo)” sau folosește unul dintre conturile demonstrative de mai jos. Nu ai nevoie de proiect Supabase sau de fișier `.env`. Fiecare cont are date locale separate, criptate pe dispozitiv, iar modificările nu se sincronizează cu alte dispozitive. Conturile și taskurile echipelor sunt fictive; nu sunt utilizatori Supabase și nu trimit mesaje reale.
+
+| Utilizator | Rol demonstrativ | Parolă |
+| --- | --- | --- |
+| `admin` | Administrator demonstrativ | `12345678` |
+| `demo` | Utilizator strict de vizualizare | `12345678` |
+| `manager` | Utilizator demonstrativ cu mesagerie și taskuri | `12345678` |
+| `secretariat` | Utilizator demonstrativ de mesagerie | `12345678` |
+| `resurse.umane` | Utilizator demonstrativ de mesagerie | `12345678` |
+| `student` | Utilizator demonstrativ de mesagerie | `12345678` |
+| `finantare` | Utilizator demonstrativ de mesagerie | `12345678` |
+| `tester1` | Tester mesagerie 1 | `12345678` |
+| `tester2` | Tester mesagerie 2 | `12345678` |
+
+Lista completă exportată este disponibilă în [demo-conturi.csv](./demo-conturi.csv). Secțiunea Echipa a fost înlocuită cu Mesaje. Contul `demo` are doar vizualizare generală; celelalte conturi fictive pot trimite mesaje și taskuri, edita sau șterge propriile mesaje și actualiza progresul taskurilor partajate în modul demonstrativ local.
+
+Aceste parole sunt doar pentru profilurile fictive locale de test și nu funcționează la autentificarea Supabase. Contul `admin` este un cont local de test, fără adresă `admin@demo.invalid`; el poate administra organizația demo, dar nu este super-adminul proiectului cloud. Super-adminul cloud rămâne un utilizator Supabase real, provisionat separat în `platform_super_admins`. La actualizarea seed-ului se adaugă doar exemplele lipsă; taskurile și modificările existente nu sunt suprascrise.
 
 **Cont și sincronizare cloud:** configurează Supabase conform secțiunii următoare înainte de a porni Expo. Înregistrarea și autentificarea cloud nu funcționează fără un proiect Supabase configurat și schema SQL aplicată.
 
@@ -56,6 +72,12 @@ npx expo lint
 
 ```bash
 npx expo start
+```
+
+Pentru aplicația web din browser:
+
+```bash
+npm run web
 ```
 
 Pentru depanare sau după schimbarea configurației, poți curăța cache-ul:
@@ -70,6 +92,12 @@ Telefonul și calculatorul trebuie să fie pe aceeași rețea pentru conexiunea 
 
 > Expo Go rulează proiectul pentru testare; GitHub nu găzduiește serverul Metro și nu distribuie automat o aplicație instalabilă. Pentru ca altcineva să testeze cu Expo Go, trebuie să aibă acces la serverul de dezvoltare pornit. Pentru distribuirea unei aplicații instalabile este necesar un build Android/iOS separat (de exemplu, cu EAS Build).
 
+### Instalarea versiunii web
+
+Pe un site publicat prin HTTPS, versiunea web poate fi instalată ca PWA din Profil cu butonul „⬇ Instalează aplicația”. Browserul integrat în VS Code nu oferă instalarea PWA; deschide site-ul în Chrome sau Edge și folosește butonul ori meniul browserului. Pentru instalarea pe telefon, site-ul trebuie să fie publicat prin HTTPS și deschis de pe telefon (adresa `localhost` a calculatorului nu este accesibilă acolo). Pagina înregistrează un service worker pentru aplicația shell și resursele vizitate. La prima încărcare este necesară conexiune; dacă promptul browserului nu apare imediat, reîncarcă pagina după înregistrarea service worker-ului și folosește meniul browserului. Pentru publicare, rulează `npx expo export --platform web` și găzduiește conținutul rezultat din `dist/`; manifestul, service worker-ul și pictogramele PWA sunt în `public/`.
+
+Instalarea PWA nu descarcă un APK și nu face aplicația web disponibilă offline înainte de prima încărcare. Un APK/iOS instalabil nativ necesită un build separat și o adresă de distribuire.
+
 ## ☁️ Configurarea Supabase (opțional, pentru conturi și sincronizare)
 
 Supabase este un serviciu cloud separat de GitHub. Repository-ul conține scriptul pentru baza de date, dar încărcarea codului pe GitHub **nu creează** proiectul Supabase și **nu rulează** automat SQL-ul.
@@ -79,7 +107,7 @@ Supabase este un serviciu cloud separat de GitHub. Repository-ul conține script
 1. Creează sau deschide un proiect în [Supabase](https://supabase.com/).
 2. Așteaptă ca baza de date să fie pornită.
 3. În Dashboard, deschide **SQL Editor**, creează o interogare nouă, copiază tot conținutul din `supabase/schema.sql` și apasă **Run**.
-4. Verifică în **Table Editor** că au fost create tabelele `categories` și `tasks`. Scriptul activează Row Level Security și politicile pentru utilizatorii autentificați.
+4. Verifică în **Table Editor** că au fost create tabelele `categories`, `tasks` și `activity_entries`. Scriptul activează Row Level Security și politicile pentru utilizatorii autentificați.
 5. Din setările proiectului, copiază Project URL și cheia client **Publishable** (sau cheia legacy `anon`). Nu folosi cheia `service_role`/`secret` în aplicația mobilă.
 
 ### 2. Configurează aplicația local
@@ -105,7 +133,64 @@ Cheia Publishable/anon este o cheie client publică și poate ajunge în pachetu
 
 În Supabase Dashboard verifică **Authentication → Providers → Email** și stabilește dacă înregistrarea necesită confirmarea adresei. Dacă confirmarea este activată, utilizatorul trebuie să confirme mesajul primit înainte de autentificare. În modul cloud, fiecare utilizator are date separate prin politicile RLS. În demo, nu se creează cont și nu se face sincronizare.
 
-Schema se aplică o singură dată pentru fiecare proiect Supabase. Dacă modifici ulterior `supabase/schema.sql`, rulează modificările necesare și în proiectul cloud; simpla actualizare a fișierului pe GitHub nu modifică baza de date deja creată.
+La actualizarea proiectului, rulează din nou `supabase/schema.sql` în SQL Editor; scriptul adaugă tabelele și politicile noi fără să copieze automat datele demonstrative. Simpla actualizare a fișierului pe GitHub nu modifică baza de date deja creată.
+
+### Spațiul de lucru pentru organizații
+
+Schema include fundația pentru organizații și colaborarea pe departamente:
+
+- Organizațiile noi primesc departamentele **Secretariat**, **Resurse umane**, **Studenți** și **Finanțare**.
+- Un utilizator poate fi membru în mai multe departamente; task-urile de departament, propunerile de modificare și jurnalul de audit sunt separate de datele personale.
+- Conturile fără departament pot trimite o cerere de repartizare. Super-adminul o poate aproba și aloca unui departament; până atunci contul nu vede task-uri ori membri ai echipei.
+- Formularul de task permite alegerea spațiului personal sau a unui departament accesibil, cu categorie, priorități, planificare, canalul notificării și data/ora exactă.
+- Reminder-ele folosesc notificări locale pe dispozitiv, inclusiv la începutul subtask-urilor programate; nu cer furnizor de e-mail/SMS sau proiect push. Din detaliile unui task, butoanele SMS și E-mail deschid aplicația Mesaje/Mail cu textul pregătit; utilizatorul confirmă trimiterea. Trimiterea automată programată prin SMS/e-mail este opțională și cere servicii externe configurate.
+- Recurența taskurilor poate fi zilnică, la date exacte selectate, săptămânală, lunară sau anuală; continuă până la oprirea manuală. Aparițiile sunt generate la data programată, chiar dacă apariția anterioară nu a fost finalizată.
+- Task-urile de echipă au stări de lucru, statistici, căutare și filtre după stare.
+- Task-urile pot include subtask-uri, poze și fișiere; taskurile de echipă pot fi private, pentru întreg departamentul sau destinate altor departamente, iar managerii pot urmări confirmările membrilor.
+- Profilul acceptă nume, telefon, adresă și poză de profil; datele sunt păstrate în profilul cloud/local al contului.
+- Profilul permite exportul task-urilor personale în PDF, Word/HTML, CSV (Excel) și JSON.
+- Modul demo include exemple istorice fictive în toate categoriile, cu task-uri și subtask-uri finalizate și măsurători comparative pentru grafice. Aceste înregistrări sunt locale pentru contul demo și nu creează utilizatori sau conturi Supabase.
+- Un subtask „Medicamente” poate conține mai multe tratamente, fiecare cu nume, cantitate și unitate, frecvență/ore și perioadă de administrare. Alertele locale sunt programate separat pentru fiecare medicament.
+- Departamentele au mesagerie de grup cu conversații, trimitere, ștergere și tabelă SQL pentru ședințe video. Conferințele audio/video reale necesită un provider RTC (WebRTC/LiveKit/Twilio) configurat separat.
+- Modificările propuse la un task comun așteaptă acceptarea sau respingerea destinatarului. Accesul la datele din cloud este controlat de politicile RLS.
+- Super-adminul poate invita utilizatori cloud din Profil după publicarea funcției securizate; managerii organizației pot asocia conturi deja confirmate.
+- Modul demo include task-uri și subtask-uri de probă pentru toate categoriile, date istorice pentru grafice, patru departamente, task-uri și membri fictivi cu roluri diferite. Profilul local `demo` poate vedea departamentele; celelalte profiluri demo văd departamentul lor. Aceste date sunt locale și nu oferă privilegii de super-admin în Supabase.
+
+După aplicarea schemei actualizate, verifică tabelele organizaționale și politicile RLS într-un proiect de test înainte de a folosi date reale. Creează mai întâi utilizatorul administrator în Auth cu adresa sa reală și confirmă e-mailul, apoi rulează în SQL Editor, înlocuind placeholderul:
+
+```sql
+insert into public.platform_super_admins (user_id)
+select id
+from auth.users
+where lower(email) = lower('ADRESA_ADMIN_REALĂ')
+  and email_confirmed_at is not null
+on conflict (user_id) do nothing;
+```
+
+Nu dezactiva RLS și nu pune cheia `service_role` în aplicație.
+
+Pentru invitații de conturi reale, publică funcția securizată `supabase/functions/admin-create-user` cu Supabase CLI (`supabase functions deploy admin-create-user`). Funcția verifică rolul super-admin pe server și folosește cheia service-role doar în mediul Edge Function. Configurează serviciul de e-mail Auth și URL-ul de redirect pentru invitații; fără acestea conturile nu pot primi invitația de activare. Ecranul Profil > Conturi reale în cloud trimite invitația la e-mailul introdus și repartizează utilizatorul în departamentele selectate cu rol de manager, angajat, secretar, contabil sau student. Nu folosi adrese fictive dacă persoana trebuie să activeze contul sau să primească resetarea parolei.
+
+Schema conține sesiuni temporare de suport cu motiv obligatoriu, expirare și jurnal al modificărilor; super-adminul poate căuta un utilizator și deschide sesiunea din Profil. Această extensie SQL și funcțiile Edge trebuie aplicate/deployate în proiectul Supabase țintă înainte de utilizare; nu au fost aplicate/deployate automat de repository. Sesiunea nu folosește parola utilizatorului și modificările se înregistrează în jurnal.
+
+Taskurile create de super-admin pot fi trimise simultan către mai multe departamente. Fiecare manager desemnat le acceptă sau le respinge din Echipa > Aprobări; decizia și eventualul refuz sunt înregistrate în jurnalul organizației. Ecranul Progres separă taskul de subtask, indică categoria și starea explicită și afișează linia cumulativă de finalizare pentru rândurile selectate.
+
+Resetarea parolei prin e-mail este disponibilă super-adminului; editarea tuturor câmpurilor altor profiluri, confirmarea telefonului și ștergerea conturilor nu sunt încă disponibile. Mesageria între departamente, partajarea efectivă de fișiere și conferințele audio/video sunt funcționalități viitoare, nu servicii active în versiunea curentă.
+
+### Notificări SMS și e-mail
+
+Notificările locale pe dispozitiv funcționează fără servicii externe. Butoanele SMS/E-mail din detaliile taskului deschid aplicația de mesaje implicită și cer confirmarea utilizatorului. Doar expedierea automată programată, fără deschiderea acestor aplicații, folosește triggerul din `supabase/schema.sql` și workerul `supabase/functions/notification-dispatch/`.
+
+Pentru activare:
+
+1. Creează conturi Twilio și Resend. În Twilio configurează un număr E.164 (`+40...`) sau un Messaging Service; în Resend verifică domeniul expeditorului.
+2. În **Supabase → Edge Functions → Secrets**, adaugă `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, unul dintre `TWILIO_FROM_NUMBER` / `TWILIO_MESSAGING_SERVICE_SID`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL` și `NOTIFICATION_CRON_SECRET` (un secret aleator de minimum 32 de caractere). Nu trimite valorile în chat, nu le pune în `EXPO_PUBLIC_*` și nu le comite în Git.
+3. Publică funcția: `npx supabase functions deploy notification-dispatch --project-ref <PROJECT_REF>`.
+4. Activează extensiile **pg_cron**, **pg_net** și **Vault** în Dashboard → Database → Extensions.
+5. Deschide `supabase/notification_cron.sql`, înlocuiește `YOUR_PROJECT_REF` și placeholderul secret cu valorile tale (același `NOTIFICATION_CRON_SECRET`), apoi rulează scriptul în SQL Editor. Nu salva valorile reale în repository.
+6. Pentru SMS, numărul salvat în Profil trebuie să fie în format internațional E.164. E-mailul este trimis la adresa contului/profilului.
+
+Verifică execuțiile în `cron.job_run_details`, logurile funcției și starea din `scheduled_notifications`. Jobul expediază notificări pentru aparițiile de task/subtask deja sincronizate; generarea viitoarelor apariții recurente rămâne în fluxul existent al aplicației și are loc când apariția este creată și sincronizată.
 
 ### Ce se trimite prin GitHub și ce rămâne separat
 
@@ -122,7 +207,7 @@ O persoană care clonează proiectul poate rula aplicația în demo fără crede
 
 ## 🐛 Depanare
 
-- **Expo Go spune că proiectul nu este compatibil:** instalează/actualizează Expo Go și verifică compatibilitatea cu SDK 57. Dacă versiunea Expo Go disponibilă pe telefon nu acceptă SDK-ul folosit, este necesar un development build compatibil, nu o schimbare a cheilor Supabase.
+- **Expo Go spune că proiectul nu este compatibil:** instalează/actualizează Expo Go și verifică compatibilitatea cu SDK 58. Dacă versiunea Expo Go disponibilă pe telefon nu acceptă SDK-ul folosit, este necesar un development build compatibil, nu o schimbare a cheilor Supabase.
 - **QR-ul nu se conectează / apare timeout:** verifică aceeași rețea Wi-Fi, firewall-ul calculatorului și încearcă `npx expo start --tunnel`.
 - **Aplicația nu vede schimbările din `.env`:** oprește Metro (`Ctrl+C`) și pornește din nou cu `npx expo start --clear`.
 - **Înregistrarea sau sincronizarea cloud eșuează:** verifică URL-ul și cheia publică din `.env`, conexiunea proiectului Supabase, tabelele/politicile din `supabase/schema.sql` și confirmarea emailului. Un răspuns Supabase `503`/`PGRST002` indică o problemă de disponibilitate/schema cache la backend; verifică starea bazei în Dashboard și încearcă din nou după ce serviciul este sănătos.
@@ -172,7 +257,7 @@ Dacă ai modificat și alte fișiere urmărite, adaugă-le explicit cu `git add 
 #### Servicii backend, cloud și offline
 
 - Supabase Auth gestionează înregistrarea, confirmarea emailului și autentificarea prin email/parolă.
-- Task-urile și categoriile se sincronizează cu PostgreSQL prin `src/services/sync.js`.
+- Task-urile, categoriile și jurnalul de activitate se sincronizează cu PostgreSQL prin `src/services/sync.js`.
 - Modificările offline sunt criptate local și puse într-o coadă per utilizator; sincronizarea se reia la revenirea în aplicație sau prin butonul din Profil.
 - Profilul poate solicita sumarul cloud prin Edge Function `task-summary`; accesul la rânduri continuă să fie restricționat de RLS.
 - Expo/EAS poate fi folosit separat pentru build și distribuție; configurarea unui proiect EAS/App Store/Google Play nu este inclusă.
@@ -181,9 +266,11 @@ Dacă ai modificat și alte fișiere urmărite, adaugă-le explicit cu `git add 
 #### Securitate
 
 - Politicile **Row Level Security** din `supabase/schema.sql` permit accesul numai la rândurile utilizatorului autentificat; tabela `anon` nu primește acces.
-- Sesiunea de autentificare este păstrată cu `expo-secure-store`; datele offline și coada de sincronizare sunt criptate AES-GCM, cu cheia păstrată în SecureStore.
+- Pe Android/iOS, sesiunea și cheia sunt păstrate prin `expo-secure-store`, iar datele offline și coada sunt criptate AES-GCM. În browser, cheia AES-GCM este neexportabilă și păstrată în IndexedDB, iar datele sunt criptate înainte de stocare.
+- În browser, sesiunea Supabase este păstrată de client în `localStorage`; nu folosi autentificarea pe un profil public sau partajat.
+- Criptarea web protejează datele stocate local, dar nu apără împotriva unui script malițios care rulează pe aceeași origine (XSS), a unei extensii compromise sau a accesului la browserul deblocat. Pentru producție, configurează HTTPS și politici CSP potrivite la hosting.
 - Parolele nu sunt păstrate în aplicație. Clientul folosește cheia publishable/anon; cheia `service_role` rămâne doar pe server.
-- Securitatea cloud depinde de aplicarea scriptului SQL în proiectul Supabase și de păstrarea corectă a cheilor. Cheia locală este legată de dispozitiv, astfel încât datele cache nu se transferă automat pe alt dispozitiv.
+- Securitatea cloud depinde de aplicarea scriptului SQL în proiectul Supabase și de păstrarea corectă a cheilor. Cheia locală este legată de profilul aplicației de pe fiecare dispozitiv/browser, astfel încât datele cache nu se transferă automat.
 - Recuperarea dintr-o ștergere/incident la nivelul bazei depinde de politica de backup disponibilă pentru planul Supabase ales. Verifică **Database → Backups** în dashboard și configurează backup-uri potrivite înainte de utilizarea cu date importante; scriptul aplicației nu activează singur backup-urile furnizorului.
 
 #### Open source și pregătire pentru viitor
@@ -193,7 +280,7 @@ Dacă ai modificat și alte fișiere urmărite, adaugă-le explicit cu `git add 
 - `@react-navigation` — licență MIT
 - `@react-native-async-storage` — licență MIT
 - Backend-ul folosește API-uri PostgreSQL/Supabase, iar logica de sincronizare este separată de ecrane pentru a putea schimba sau extinde serviciile.
-- React Native 0.86 folosește arhitectura curentă React Native. Compatibilitatea versiunilor Expo/RN trebuie reverificată la fiecare upgrade SDK.
+- Proiectul folosește React Native 0.88.2 și Expo SDK 58. Compatibilitatea versiunilor Expo/RN trebuie reverificată la fiecare upgrade SDK.
 
 #### Varianta low-code vizuală și metadata-driven
 
@@ -204,7 +291,24 @@ Versiunea inițială Expo rămâne disponibilă. Proiectul include și un editor
 3. Verifică previzualizarea, apoi descarcă `taskFormSchema.json`.
 4. Înlocuiește `src/config/taskFormSchema.json` cu fișierul exportat și repornește Expo.
 
-Runtime-ul mobil citește ordinea, etichetele și câmpurile vizibile din JSON. Titlul rămâne obligatoriu, iar editorul acceptă numai câmpuri pe care aplicația le suportă. JSON-ul poate fi versionat și reutilizat; codul sursă și IDE-ul rămân complet accesibile.
+Runtime-ul mobil citește ordinea, etichetele și câmpurile vizibile din JSON. Titlul rămâne obligatoriu, iar editorul acceptă numai câmpuri pe care aplicația le suportă. JSON-ul poate fi versionat și reutilizat; codul sursă și IDE-ul rămân complet accesibile. Schemele exportate anterior versiunii 2 primesc automat câmpurile noi pentru programarea activităților.
+
+#### Jurnal de activitate și progres
+
+- Fila **Progres** ține istoricul pe trei domenii: sănătate, muncă și călătorii.
+- Sănătate: exercițiu, dată/oră, durată, repetări pentru flotări/genuflexiuni, greutate și note.
+- Muncă: sarcina realizată, data/ora, durata efectivă în minute și detalii.
+- Călătorii: destinație, interval de timp petrecut, evaluare de la 1 la 5 și note.
+- Graficele agregă valorile zilnic pentru 7 sau 30 de zile; înregistrările păstrează și detaliile individuale.
+- Modul demo pornește cu exemple locale explicite. Conturile reale nu primesc date fictive automat.
+
+#### Remindere și repetiție
+
+Reminderul taskului folosește notificarea locală a dispozitivului și data/ora exactă; nu există notificare „cu X minute înainte”. SMS-ul și e-mailul pot fi compuse din detaliile taskului în aplicația implicită, cu trimiterea confirmată de utilizator; expedierea automată programată necesită un furnizor pe server. Termenul-limită păstrează alerta automată din ziua scadenței. Pe mobil se cer permisiuni de notificare; în browser alertele locale programate funcționează doar cât timp pagina este deschisă.
+
+Asistentul cere data și ora exactă atunci când mesajul solicită o notificare fără să precizeze un moment valid.
+
+Recurența taskurilor și subtaskurilor nu este limitată de sfârșitul activității. Zilnic înseamnă fiecare zi, săptămânal înseamnă la 7 zile, lunar aceeași zi a lunii, anual aceeași zi și lună, iar „La interval” folosește datele exacte selectate din calendar. Oprirea se face prin editare și selectarea opțiunii „O singură dată”.
 
 #### Edge Function serverless
 
@@ -260,14 +364,14 @@ TaskManagerApp/
 ### 🔐 Autentificare și securitate
 
 - Înregistrare și login prin Supabase Auth, cu validare și confirmare email configurabilă
-- Sesiune persistentă în SecureStore
+- Sesiune persistentă în SecureStore pe mobil; pe web, sesiunea și configurarea locală folosesc stocare browser
 - Delogare cu confirmare
 - Izolarea task-urilor și categoriilor cu politici RLS
 - Fără configurare Supabase, butonul „Continuă în modul demo” permite folosirea imediată a aplicației; modul demo nu este un cont și nu sincronizează date cu cloud-ul.
 
 ### 📋 Gestionare Task-uri
 
-- **Adăugare** task cu: titlu, descriere, prioritate, categorie, dată scadentă, reminder
+- **Adăugare** task cu: titlu, descriere, prioritate, categorie, început și sfârșit (dată și oră), termen-limită opțional, reminder la data/ora exactă și recurență configurabilă
 - **Editare** task existent (ecran reutilizat)
 - **Ștergere** cu dialog de confirmare
 - **Marcare** completat/activ direct din listă sau ecran detalii
@@ -289,7 +393,7 @@ TaskManagerApp/
 - Cache și coadă de modificări criptate AES-GCM, per utilizator
 - Modificările făcute offline se trimit când aplicația revine în prim-plan; statusul și eventualele erori apar în Profil
 - Pentru prima conectare este necesară o conexiune și configurarea proiectului Supabase
-- În modul demo, toate funcțiile sunt locale; datele rămân criptate pe dispozitiv și nu se transferă între telefoane.
+- În modul demo, toate funcțiile sunt locale; datele rămân criptate pe dispozitiv/browser și nu se transferă automat între dispozitive.
 
 ### 📊 Statistici și Profil
 
@@ -311,20 +415,20 @@ TaskManagerApp/
 
 | Pachet                                    | Versiune | Scop                     |
 | ----------------------------------------- | -------- | ------------------------ |
-| expo                                      | ~57.0.31 | Framework cross-platform |
-| react-native                              | 0.86.3   | Core UI                  |
+| expo                                      | ~58.1.2  | Framework cross-platform |
+| react-native                              | ^0.88.2  | Core UI                  |
 | @react-navigation/native                  | ^7.5.0   | Navigare                 |
 | @react-navigation/bottom-tabs             | ^7.20.0  | Tab navigation           |
 | @react-navigation/stack                   | ^7.12.0  | Stack navigation         |
 | @react-native-async-storage/async-storage | 2.2.0    | Persistență locală       |
-| @supabase/supabase-js                     | 2.x      | Auth și API backend       |
-| expo-secure-store                         | SDK 57   | Sesiune și cheie securizată |
-| expo-crypto                               | SDK 57   | Criptare locală AES-GCM    |
-| react-native-worklets                     | 0.10.x   | Peer dependency Reanimated 4 |
-| react-native-gesture-handler              | 2.32.0   | Gesturi touch            |
-| react-native-safe-area-context            | 5.7.0    | Safe area                |
-| react-native-screens                      | 4.26.2   | Optimizare ecrane        |
-| react-native-reanimated                   | 4.5.1    | Animații fluide          |
+| @supabase/supabase-js                     | ^2.118.0 | Auth și API backend      |
+| expo-secure-store                         | ~58.0.4  | Sesiune și cheie pe mobil |
+| expo-crypto                               | ~58.0.9  | Criptare locală AES-GCM  |
+| react-native-worklets                     | ^0.13.0  | Peer dependency Reanimated 4 |
+| react-native-gesture-handler              | ~3.3.0   | Gesturi touch            |
+| react-native-safe-area-context            | ~5.11.1  | Safe area                |
+| react-native-screens                      | ~4.31.0  | Optimizare ecrane        |
+| react-native-reanimated                   | ^4.7.1   | Animații fluide          |
 
 ---
 

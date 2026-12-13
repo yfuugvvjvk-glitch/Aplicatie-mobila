@@ -13,30 +13,32 @@ const QUEUE_PREFIX = 'TaskManager_sync_v1';
 const ENCRYPTION_KEY = 'TaskManager_offline_encryption_key';
 const LEGACY_MIGRATION_KEY = 'TaskManager_encrypted_migration_complete';
 const LEGACY_KEYS = ['@TaskManager:tasks', '@TaskManager:categories', '@TaskManager:user'];
+const WEB_KEY_DATABASE = 'TaskManager_secure_keys';
+const WEB_KEY_STORE = 'keys';
 let encryptionKeyPromise;
 
-// Web fallback pentru SecureStore (nu există în browser)
-const secureStoreGet = async (key) => {
-  if (Platform.OS === 'web') {
-    try { return localStorage.getItem(key); } catch { return null; }
-  }
-  return SecureStore.getItemAsync(key);
-};
-
-const secureStoreSet = async (key, value) => {
-  if (Platform.OS === 'web') {
-    try { localStorage.setItem(key, value); } catch {}
-    return;
-  }
-  return SecureStore.setItemAsync(key, value);
+const EMPTY_WORKSPACE_DATA = {
+  organizations: [],
+  organizationMemberships: [],
+  departments: [],
+  departmentMemberships: [],
+  organizationMembers: [],
+  departmentTasks: [],
+  taskChangeRequests: [],
+  organizationAuditLogs: [],
+  platformSuperAdmins: [],
+  workspaceAccessRequests: [],
 };
 
 export const DEFAULT_CATEGORIES = [
   { id: '1', name: 'Muncă', color: '#4A90E2', icon: '💼' },
-  { id: '2', name: 'Personal', color: '#7ED321', icon: '🏠' },
+  { id: '2', name: 'Casă', color: '#7ED321', icon: '🏠' },
   { id: '3', name: 'Sănătate', color: '#F5A623', icon: '💪' },
   { id: '4', name: 'Studiu', color: '#9B59B6', icon: '📚' },
   { id: '5', name: 'Cumpărături', color: '#E74C3C', icon: '🛒' },
+  { id: '6', name: 'Călătorii', color: '#1ABC9C', icon: '✈️' },
+  { id: '7', name: 'Sărbători', color: '#D35400', icon: '🎁' },
+  { id: '8', name: 'Buget', color: '#16A085', icon: '💰' },
 ];
 
 const cacheKey = (userId) => `${CACHE_PREFIX}_${userId}`;
@@ -72,6 +74,73 @@ function hexToBytes(hex) {
   return new Uint8Array(hex.match(/.{2}/g).map((byte) => parseInt(byte, 16)));
 }
 
+function openWebKeyDatabase() {
+  if (!globalThis.indexedDB) {
+    throw new Error('Stocarea securizată nu este disponibilă în acest browser.');
+  }
+  return new Promise((resolve, reject) => {
+    const request = globalThis.indexedDB.open(WEB_KEY_DATABASE, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(WEB_KEY_STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(
+      request.error || new Error('Baza de chei securizate nu a putut fi deschisă.')
+    );
+    request.onblocked = () => reject(
+      new Error('Baza de chei securizate este blocată de o altă filă.')
+    );
+  });
+}
+
+async function getWebEncryptionKey() {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Criptarea nu este disponibilă în acest browser.');
+  }
+  const database = await openWebKeyDatabase();
+  try {
+    const readKey = () => new Promise((resolve, reject) => {
+      const transaction = database.transaction(WEB_KEY_STORE, 'readonly');
+      const request = transaction.objectStore(WEB_KEY_STORE).get(ENCRYPTION_KEY);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(
+        request.error || new Error('Cheia de criptare nu a putut fi citită.')
+      );
+      transaction.onabort = () => reject(
+        transaction.error || new Error('Citirea cheii de criptare a fost întreruptă.')
+      );
+    });
+    const existingKey = await readKey();
+    if (existingKey) return existingKey;
+
+    const key = await globalThis.crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    try {
+      await new Promise((resolve, reject) => {
+        const transaction = database.transaction(WEB_KEY_STORE, 'readwrite');
+        const request = transaction.objectStore(WEB_KEY_STORE).add(key, ENCRYPTION_KEY);
+        request.onerror = () => reject(
+          request.error || new Error('Cheia de criptare nu a putut fi salvată.')
+        );
+        transaction.oncomplete = resolve;
+        transaction.onabort = () => reject(
+          transaction.error || new Error('Salvarea cheii de criptare a fost întreruptă.')
+        );
+      });
+    } catch (writeError) {
+      const concurrentKey = await readKey();
+      if (concurrentKey) return concurrentKey;
+      throw writeError;
+    }
+    return key;
+  } finally {
+    database.close();
+  }
+}
+
 function parseLegacyArray(json, label) {
   if (!json) return [];
   const data = JSON.parse(json);
@@ -90,8 +159,10 @@ async function migrateLegacyData(userId, currentData) {
   for (const task of currentData.tasks) tasksById.set(task.id, task);
   for (const category of currentData.categories) categoriesById.set(category.id, category);
   const migrated = {
+    ...currentData,
     tasks: [...tasksById.values()],
     categories: [...categoriesById.values()],
+    activityEntries: currentData.activityEntries || [],
   };
 
   const changes = await getPendingChanges(userId);
@@ -123,18 +194,14 @@ async function migrateLegacyData(userId, currentData) {
 async function getEncryptionKey() {
   if (!encryptionKeyPromise) {
     encryptionKeyPromise = (async () => {
-      let keyHex = await secureStoreGet(ENCRYPTION_KEY);
+      if (Platform.OS === 'web') return getWebEncryptionKey();
+
+      let keyHex = await SecureStore.getItemAsync(ENCRYPTION_KEY);
       if (!keyHex) {
-        if (Platform.OS === 'web') {
-          keyHex = Array.from(crypto.getRandomValues(new Uint8Array(32)))
-            .map((b) => b.toString(16).padStart(2, '0')).join('');
-        } else {
-          const key = await AESEncryptionKey.generate(256);
-          keyHex = await key.encoded('hex');
-        }
-        await secureStoreSet(ENCRYPTION_KEY, keyHex);
+        const key = await AESEncryptionKey.generate(256);
+        keyHex = await key.encoded('hex');
+        await SecureStore.setItemAsync(ENCRYPTION_KEY, keyHex);
       }
-      if (Platform.OS === 'web') return keyHex;
       return await AESEncryptionKey.import(keyHex, 'hex');
     })();
   }
@@ -148,23 +215,59 @@ async function getEncryptionKey() {
 
 async function readEncrypted(key) {
   const stored = await AsyncStorage.getItem(key);
-  if (!stored) return null;
+  if (stored === null) return null;
   if (Platform.OS === 'web') {
-    try { return JSON.parse(stored); } catch { return null; }
+    let legacyData;
+    try {
+      legacyData = JSON.parse(stored);
+    } catch {
+      legacyData = undefined;
+    }
+    if (legacyData !== undefined) {
+      await writeEncrypted(key, legacyData);
+      return legacyData;
+    }
+
+    try {
+      const combined = hexToBytes(stored);
+      const iv = combined.slice(0, 12);
+      const ciphertext = combined.slice(12);
+      const plaintext = await globalThis.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv },
+        await getEncryptionKey(),
+        ciphertext
+      );
+      return JSON.parse(bytesToUtf8(new Uint8Array(plaintext)));
+    } catch (error) {
+      throw new Error(`Datele locale nu au putut fi decriptate: ${error.message}`);
+    }
   }
   try {
     const encryptionKey = await getEncryptionKey();
     const sealedData = AESSealedData.fromCombined(hexToBytes(stored));
     const plaintext = await aesDecryptAsync(sealedData, encryptionKey, { output: 'bytes' });
     return JSON.parse(bytesToUtf8(plaintext));
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(`Datele locale nu au putut fi decriptate: ${error.message}`);
   }
 }
 
 async function writeEncrypted(key, value) {
   if (Platform.OS === 'web') {
-    await AsyncStorage.setItem(key, JSON.stringify(value));
+    try {
+      const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+      const ciphertext = await globalThis.crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv },
+        await getEncryptionKey(),
+        utf8Bytes(JSON.stringify(value))
+      );
+      const combined = new Uint8Array(iv.length + ciphertext.byteLength);
+      combined.set(iv);
+      combined.set(new Uint8Array(ciphertext), iv.length);
+      await AsyncStorage.setItem(key, bytesToHex(combined));
+    } catch (error) {
+      throw new Error(`Datele locale nu au putut fi criptate: ${error.message}`);
+    }
     return;
   }
   const encryptionKey = await getEncryptionKey();
@@ -174,20 +277,51 @@ async function writeEncrypted(key, value) {
 
 export async function getCachedData(userId) {
   const data = await readEncrypted(cacheKey(userId));
+  if (data !== null && (
+    !data ||
+    !Array.isArray(data.tasks) ||
+    !Array.isArray(data.categories)
+  )) {
+    throw new Error('Cache-ul local are un format invalid.');
+  }
   const currentData = data ? {
+    ...EMPTY_WORKSPACE_DATA,
+    ...data,
     tasks: Array.isArray(data.tasks) ? data.tasks : [],
     categories: Array.isArray(data.categories) ? data.categories : [],
-  } : { tasks: [], categories: [] };
+    activityEntries: Array.isArray(data.activityEntries) ? data.activityEntries : [],
+  } : {
+    ...EMPTY_WORKSPACE_DATA,
+    tasks: [],
+    categories: [],
+    activityEntries: [],
+  };
+  if (!Array.isArray(currentData.activityEntries)) currentData.activityEntries = [];
+  Object.entries(EMPTY_WORKSPACE_DATA).forEach(([key, defaultValue]) => {
+    if (!Array.isArray(currentData[key])) currentData[key] = defaultValue;
+  });
   return migrateLegacyData(userId, currentData);
 }
 
 export async function saveCachedData(userId, data) {
-  await writeEncrypted(cacheKey(userId), data);
+  await writeEncrypted(cacheKey(userId), {
+    ...EMPTY_WORKSPACE_DATA,
+    ...data,
+    tasks: Array.isArray(data.tasks) ? data.tasks : [],
+    categories: Array.isArray(data.categories) ? data.categories : [],
+    activityEntries: Array.isArray(data.activityEntries) ? data.activityEntries : [],
+    ...Object.fromEntries(
+      Object.keys(EMPTY_WORKSPACE_DATA).map((key) => [
+        key,
+        Array.isArray(data[key]) ? data[key] : [],
+      ])
+    ),
+  });
 }
 
 export async function getPendingChanges(userId) {
   const changes = await readEncrypted(queueKey(userId));
-  if (!changes) return [];
+  if (changes === null) return [];
   if (!Array.isArray(changes)) {
     throw new Error('Coada de sincronizare locală este invalidă.');
   }

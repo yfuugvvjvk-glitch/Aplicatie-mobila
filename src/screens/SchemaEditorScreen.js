@@ -3,7 +3,7 @@
  * Funcționează pe web și mobile (reordonare, vizibilitate, etichete)
  * Metadata-driven: exportă/importă taskFormSchema.json
  */
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -17,8 +17,10 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import defaultSchema from '../config/taskFormSchema.json';
-
-const SCHEMA_STORAGE_KEY = 'TaskManager_form_schema';
+import {
+  normalizeTaskFormSchema,
+  TASK_FORM_SCHEMA_STORAGE_KEY,
+} from '../utils/taskFormSchema';
 
 // Icoane pentru fiecare câmp
 const FIELD_ICONS = {
@@ -27,6 +29,8 @@ const FIELD_ICONS = {
   priority: '🎯',
   category: '📁',
   dueDate: '📅',
+  startsAt: '▶️',
+  endsAt: '⏹️',
   reminder: '🔔',
 };
 
@@ -35,36 +39,91 @@ export default function SchemaEditorScreen({ navigation }) {
   const [saved, setSaved] = useState(false);
   const [dragIndex, setDragIndex] = useState(null);
   const [editingLabel, setEditingLabel] = useState(null); // id câmp în editare
+  const [schemaError, setSchemaError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(TASK_FORM_SCHEMA_STORAGE_KEY)
+      .then((storedSchema) => {
+        if (storedSchema && active) {
+          setFields(normalizeTaskFormSchema(JSON.parse(storedSchema)).fields);
+        }
+      })
+      .catch((error) => {
+        if (active) setSchemaError(error.message || 'Schema salvată nu a putut fi încărcată.');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // ─── Salvare schema în AsyncStorage ──────────────────────────────────────────
   const saveSchema = async (newFields) => {
-    const schema = {
-      version: defaultSchema.version + 1,
+    try {
+      const schema = normalizeTaskFormSchema({
+      version: defaultSchema.version,
       screen: defaultSchema.screen,
       fields: newFields.map((f, i) => ({ ...f, order: i + 1 })),
-    };
-    await AsyncStorage.setItem(SCHEMA_STORAGE_KEY, JSON.stringify(schema));
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+      });
+      await AsyncStorage.setItem(TASK_FORM_SCHEMA_STORAGE_KEY, JSON.stringify(schema));
+      setFields(schema.fields);
+      setSchemaError('');
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (error) {
+      setSchemaError(error.message || 'Schema nu a putut fi salvată.');
+    }
+  };
 
+  const downloadSchema = () => {
+    const schema = normalizeTaskFormSchema({
+      version: defaultSchema.version,
+      screen: defaultSchema.screen,
+      fields: fields.map((field, index) => ({ ...field, order: index + 1 })),
+    });
+    const blob = new Blob([JSON.stringify(schema, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'taskFormSchema.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importSchema = () => {
     if (Platform.OS === 'web') {
-      // Pe web oferim și descărcarea JSON-ului
-      const blob = new Blob([JSON.stringify(schema, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'taskFormSchema.json';
-      a.click();
-      URL.revokeObjectURL(url);
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          const schema = normalizeTaskFormSchema(JSON.parse(await file.text()));
+          await AsyncStorage.setItem(TASK_FORM_SCHEMA_STORAGE_KEY, JSON.stringify(schema));
+          setFields(schema.fields);
+          setSchemaError('');
+          setSaved(true);
+          setTimeout(() => setSaved(false), 2000);
+        } catch (error) {
+          setSchemaError(error.message || 'Fișierul JSON nu a putut fi importat.');
+        }
+      };
+      input.click();
     }
   };
 
   // ─── Resetare la schema implicită ─────────────────────────────────────────────
   const resetSchema = () => {
-    const reset = () => {
+    const reset = async () => {
       const resetFields = [...defaultSchema.fields].sort((a, b) => a.order - b.order);
-      setFields(resetFields);
-      AsyncStorage.removeItem(SCHEMA_STORAGE_KEY);
+      try {
+        await AsyncStorage.removeItem(TASK_FORM_SCHEMA_STORAGE_KEY);
+        setFields(resetFields);
+        setSchemaError('');
+      } catch (error) {
+        setSchemaError(error.message || 'Schema nu a putut fi resetată.');
+      }
     };
     if (Platform.OS === 'web') {
       if (window.confirm('Resetezi schema la valorile implicite?')) reset();
@@ -216,23 +275,27 @@ export default function SchemaEditorScreen({ navigation }) {
       </View>
 
       {/* Buton salvare */}
-      <TouchableOpacity
-        style={[styles.saveBtn, saved && styles.saveBtnSuccess]}
-        onPress={() => saveSchema(fields)}
-      >
-        <Text style={styles.saveBtnText}>
-          {saved
-            ? '✅ Salvat!'
-            : Platform.OS === 'web'
-            ? '💾 Salvează + Descarcă JSON'
-            : '💾 Salvează schema'}
-        </Text>
-      </TouchableOpacity>
-
+      {schemaError ? <Text style={styles.errorText}>{schemaError}</Text> : null}
+      <View style={styles.actionButtons}>
+        <TouchableOpacity
+          style={[styles.saveBtn, saved && styles.saveBtnSuccess]}
+          onPress={() => saveSchema(fields)}
+        >
+          <Text style={styles.saveBtnText}>{saved ? '✅ Salvat!' : '💾 Salvează'}</Text>
+        </TouchableOpacity>
+        {Platform.OS === 'web' && (
+          <>
+            <TouchableOpacity style={styles.importBtn} onPress={importSchema}>
+              <Text style={styles.saveBtnText}>📂 Importă JSON</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.exportBtn} onPress={downloadSchema}>
+              <Text style={styles.saveBtnText}>⬇️ Descarcă JSON</Text>
+            </TouchableOpacity>
+          </>
+        )}
+      </View>
       {Platform.OS === 'web' && (
-        <Text style={styles.webHint}>
-          💡 Copiază JSON-ul descărcat peste src/config/taskFormSchema.json și repornește aplicația
-        </Text>
+        <Text style={styles.webHint}>Importul aplică schema în aplicație și o salvează local.</Text>
       )}
     </View>
   );
@@ -323,15 +386,40 @@ const styles = StyleSheet.create({
   previewTitle: { fontSize: 12, fontWeight: '700', color: '#7B8AB8', marginBottom: 6 },
   previewText: { fontSize: 13, color: '#2C3E6B', lineHeight: 20 },
   saveBtn: {
-    margin: 16,
-    marginTop: 4,
+    flex: 1,
     backgroundColor: '#4A6CF7',
+    borderRadius: 14,
+    paddingVertical: 16,
+    alignItems: 'center',
+  },
+  actionButtons: {
+    flexDirection: 'row',
+    gap: 8,
+    marginHorizontal: 16,
+    marginTop: 4,
+  },
+  importBtn: {
+    flex: 1,
+    backgroundColor: '#27AE60',
+    borderRadius: 14,
+    paddingVertical: 16,
+    alignItems: 'center',
+  },
+  exportBtn: {
+    flex: 1,
+    backgroundColor: '#7B8AB8',
     borderRadius: 14,
     paddingVertical: 16,
     alignItems: 'center',
   },
   saveBtnSuccess: { backgroundColor: '#27AE60' },
   saveBtnText: { color: '#fff', fontWeight: '700', fontSize: 16 },
+  errorText: {
+    color: '#E74C3C',
+    textAlign: 'center',
+    marginHorizontal: 16,
+    marginTop: 8,
+  },
   webHint: {
     textAlign: 'center',
     fontSize: 12,

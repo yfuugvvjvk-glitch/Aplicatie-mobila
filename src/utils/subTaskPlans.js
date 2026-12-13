@@ -1,0 +1,193 @@
+function normalizeCategory(value) {
+  return String(value || '')
+    .toLocaleLowerCase('ro-RO')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+export const SUBTASK_PLAN_FIELDS = {
+  munca: [],
+  calatorii: [
+    { key: 'duration_minutes', label: 'Durată planificată', unit: 'minute' },
+  ],
+  cumparaturi: [],
+  sarbatori: [],
+  buget: [],
+  casa: [],
+  studiu: [],
+  sanatate: [],
+};
+
+const CATEGORY_PLAN_KEYS = {
+  ...Object.fromEntries(
+    Object.entries(SUBTASK_PLAN_FIELDS).map(([category, fields]) => [
+      category,
+      fields.map((field) => field.key),
+    ]),
+  ),
+  sanatate: ['duration_minutes'],
+};
+
+const CATEGORY_COMPLETION_KEYS = {
+  sanatate: [
+    'reps',
+    'rounds',
+    'reps_per_round',
+    'seconds_per_round',
+    'pause_seconds',
+    'duration_minutes',
+    'doses_taken',
+    'doses_missed',
+  ],
+  munca: ['duration_minutes'],
+  calatorii: ['duration_minutes', 'rating', 'total_cost'],
+  cumparaturi: ['total_cost', 'items_count'],
+  casa: ['duration_minutes'],
+  studiu: ['pages_read', 'study_minutes', 'rating', 'book_purchase_cost'],
+  sarbatori: ['actual_cost', 'quantity'],
+};
+
+const CATEGORY_DOMAIN_DETAIL_KEYS = {
+  munca: ['location'],
+  calatorii: ['location', 'hotelName', 'activities', 'hotels', 'plannedTotalCost'],
+  cumparaturi: ['location', 'shoppingItems', 'plannedTotalCost'],
+  sarbatori: ['giftName', 'giftStore', 'giftPrice', 'gifts'],
+  buget: ['budgetAmount', 'budgetStart', 'budgetEnd'],
+  casa: ['location', 'mealName', 'meetingWith'],
+  studiu: ['bookTitle', 'pagesRead', 'totalPages', 'studyMinutes', 'books'],
+  sanatate: ['location', 'healthExercises'],
+};
+
+export function getSubTaskPlanFields(categoryName) {
+  const category = normalizeCategory(categoryName);
+  return SUBTASK_PLAN_FIELDS[category] || [
+    { key: 'duration_minutes', label: 'Durată planificată', unit: 'minute' },
+  ];
+}
+
+export function getVisibleSubTaskPlanMetrics(categoryName, metrics) {
+  const category = normalizeCategory(categoryName);
+  const allowedKeys = new Set([
+    ...(CATEGORY_PLAN_KEYS[category] || ['duration_minutes']),
+    'body_weight_kg',
+  ]);
+  return Object.fromEntries(
+    Object.entries(metrics || {}).filter(([key]) => allowedKeys.has(key)),
+  );
+}
+
+export function getVisibleSubTaskCompletionMetrics(categoryName, metrics, healthExercises = []) {
+  const category = normalizeCategory(categoryName);
+  const allowedKeys = new Set([
+    ...(CATEGORY_COMPLETION_KEYS[category] || ['duration_minutes']),
+    'body_weight_kg',
+  ]);
+  const healthExerciseKeys = new Set(
+    healthExercises.flatMap((exercise) => [
+      getHealthExerciseMetricKey(exercise.id, 'reps'),
+      getHealthExerciseMetricKey(exercise.id, 'reps_per_round'),
+      getHealthExerciseMetricKey(exercise.id, 'rounds'),
+      getHealthExerciseMetricKey(exercise.id, 'seconds'),
+      getHealthExerciseMetricKey(exercise.id, 'seconds_per_round'),
+      getHealthExerciseMetricKey(exercise.id, 'pause_seconds'),
+    ]),
+  );
+  return Object.fromEntries(
+    Object.entries(metrics || {}).filter(([key]) =>
+      allowedKeys.has(key) || (category === 'sanatate' && healthExerciseKeys.has(key)),
+    ),
+  );
+}
+
+export function getVisibleSubTaskDomainDetails(categoryName, details) {
+  const category = normalizeCategory(categoryName);
+  const allowedKeys = CATEGORY_DOMAIN_DETAIL_KEYS[category] || [];
+  return Object.fromEntries(
+    Object.entries(details || {}).filter(([key]) => allowedKeys.includes(key)),
+  );
+}
+
+export function getHealthExerciseMetricKey(exerciseId, metric) {
+  return `healthExercise:${exerciseId}:${metric}`;
+}
+
+function getMetricNumber(metrics, key) {
+  const value = metrics?.[key];
+  if (value === undefined || value === null || value === '') return null;
+  const number = Number(String(value).replace(',', '.'));
+  return Number.isFinite(number) ? number : null;
+}
+
+export function getHealthExerciseCompletionDetails(exercise, metrics = {}, forceStructured = false) {
+  const repsKey = getHealthExerciseMetricKey(exercise.id, 'reps');
+  const repsPerRoundKey = getHealthExerciseMetricKey(exercise.id, 'reps_per_round');
+  const roundsKey = getHealthExerciseMetricKey(exercise.id, 'rounds');
+  const secondsKey = getHealthExerciseMetricKey(exercise.id, 'seconds');
+  const secondsPerRoundKey = getHealthExerciseMetricKey(exercise.id, 'seconds_per_round');
+  const pauseKey = getHealthExerciseMetricKey(exercise.id, 'pause_seconds');
+  const structured = forceStructured || [repsPerRoundKey, roundsKey, secondsPerRoundKey, pauseKey]
+    .some((key) => Object.prototype.hasOwnProperty.call(metrics, key));
+
+  if (!structured) {
+    return {
+      repetitions: getMetricNumber(metrics, repsKey),
+      durationSeconds: getMetricNumber(metrics, secondsKey),
+    };
+  }
+
+  const repsPerRound = getMetricNumber(metrics, repsPerRoundKey)
+    ?? getMetricNumber(metrics, repsKey);
+  const rounds = getMetricNumber(metrics, roundsKey);
+  const secondsPerRound = getMetricNumber(metrics, secondsPerRoundKey)
+    ?? getMetricNumber(metrics, secondsKey);
+  const pauseSeconds = getMetricNumber(metrics, pauseKey) ?? 0;
+  return {
+    repsPerRound,
+    rounds,
+    secondsPerRound,
+    pauseSeconds,
+    repetitions: repsPerRound !== null && rounds !== null
+      ? repsPerRound * rounds
+      : null,
+    durationSeconds: rounds !== null && secondsPerRound !== null
+      ? rounds * secondsPerRound + Math.max(0, rounds - 1) * pauseSeconds
+      : null,
+  };
+}
+
+export function getHealthExerciseCompletionPlan(exercises = [], metrics = {}, forceStructured = false) {
+  return exercises.reduce((total, exercise) => {
+    const result = getHealthExerciseCompletionDetails(exercise, metrics, forceStructured);
+    return {
+      repetitions: total.repetitions + (result.repetitions || 0),
+      durationSeconds: total.durationSeconds + (result.durationSeconds || 0),
+    };
+  }, { repetitions: 0, durationSeconds: 0 });
+}
+
+export function getHealthExercisePlan(exercises = []) {
+  return exercises.reduce((total, exercise) => {
+    const repsPerRound = Number(String(exercise.repsPerRound ?? '').replace(',', '.'));
+    const rounds = Number(String(exercise.rounds ?? '').replace(',', '.'));
+    const secondsPerRound = Number(String(exercise.secondsPerRound ?? '').replace(',', '.'));
+    const pauseSeconds = Number(String(exercise.pauseSeconds || 0).replace(',', '.'));
+    if (
+      !Number.isInteger(repsPerRound)
+      || repsPerRound < 1
+      || !Number.isInteger(rounds)
+      || rounds < 1
+      || !Number.isFinite(secondsPerRound)
+      || secondsPerRound <= 0
+      || !Number.isFinite(pauseSeconds)
+      || pauseSeconds < 0
+    ) {
+      return total;
+    }
+    return {
+      repetitions: total.repetitions + repsPerRound * rounds,
+      durationSeconds: total.durationSeconds
+        + rounds * secondsPerRound
+        + Math.max(0, rounds - 1) * pauseSeconds,
+    };
+  }, { repetitions: 0, durationSeconds: 0 });
+}

@@ -17,6 +17,22 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTask } from '../context/TaskContext';
 import { isSupabaseConfigured } from '../services/supabase';
+import { DEMO_TEST_ACCOUNTS, DEMO_TEST_PASSWORD } from '../utils/demoAccounts';
+
+const DEMO_ROLE_LABELS = {
+  admin: 'Administrator demo',
+  demo: 'Utilizator demo',
+  manager: 'Manager de echipă',
+  employee: 'Membru de echipă',
+  student: 'Student',
+};
+
+const DEMO_DEPARTMENT_NAMES = {
+  'demo-dept-secretariat': 'Secretariat',
+  'demo-dept-hr': 'Resurse umane',
+  'demo-dept-students': 'Studenți',
+  'demo-dept-finance': 'Finanțare',
+};
 
 export default function LoginScreen() {
   const { login, register, continueAsDemo } = useTask();
@@ -32,11 +48,16 @@ export default function LoginScreen() {
   // Validare câmpuri
   const validate = () => {
     const newErrors = {};
+    const identifier = email.trim().toLowerCase();
+    const isDemoIdentifier = DEMO_TEST_ACCOUNTS.some((account) =>
+      (account.email && account.email.toLowerCase() === identifier)
+      || account.username === identifier,
+    );
     if (isRegister && name.trim().length < 2) {
       newErrors.name = 'Numele trebuie să aibă minim 2 caractere.';
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      newErrors.email = 'Adresa de email nu este validă.';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier) && !(isDemoIdentifier && !isRegister)) {
+      newErrors.email = 'Introdu o adresă de email validă sau un utilizator demo.';
     }
     if (password.length < (isRegister ? 8 : 1)) {
       newErrors.password = isRegister
@@ -88,6 +109,14 @@ export default function LoginScreen() {
     }
   };
 
+  const selectDemoAccount = (account) => {
+    setIsRegister(false);
+    setEmail(account.username);
+    setPassword(DEMO_TEST_PASSWORD);
+    setErrors({});
+    setFormMessage(null);
+  };
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
@@ -132,16 +161,16 @@ export default function LoginScreen() {
           )}
 
           <View style={styles.field}>
-            <Text style={styles.label}>Email</Text>
+            <Text style={styles.label}>Email sau utilizator</Text>
             <TextInput
               style={[styles.input, errors.email && styles.inputError]}
-              placeholder="ion@exemplu.ro"
+              placeholder="email sau utilizator demo"
               value={email}
               onChangeText={setEmail}
-              keyboardType="email-address"
+              keyboardType="default"
               autoCapitalize="none"
               autoComplete="email"
-              accessibilityLabel="Câmp pentru adresa de email"
+              accessibilityLabel="Câmp pentru email sau utilizator"
             />
             {errors.email ? <Text style={styles.errorText}>{errors.email}</Text> : null}
           </View>
@@ -209,9 +238,43 @@ export default function LoginScreen() {
               <Text style={styles.title}>Începe fără cont</Text>
               {formMessage ? <Text style={styles.formError}>{formMessage.text}</Text> : null}
               <Text style={styles.configurationNotice}>
-                Poți folosi toate funcțiile acum. În modul demo, sarcinile sunt criptate
-                și salvate numai pe acest telefon; nu se sincronizează în cloud.
+                Autentifică-te cu unul dintre conturile demonstrative locale sau continuă ca demo.
+                Datele sunt criptate și rămân numai pe acest dispozitiv.
               </Text>
+              <View style={styles.field}>
+                <Text style={styles.label}>Cont demo</Text>
+                <TextInput
+                  style={[styles.input, errors.email && styles.inputError]}
+                  placeholder="ex: demo sau manager"
+                  value={email}
+                  onChangeText={setEmail}
+                  autoCapitalize="none"
+                  accessibilityLabel="Numele sau emailul contului demo"
+                />
+                {errors.email ? <Text style={styles.errorText}>{errors.email}</Text> : null}
+              </View>
+              <View style={styles.field}>
+                <Text style={styles.label}>Parolă</Text>
+                <TextInput
+                  style={[styles.input, errors.password && styles.inputError]}
+                  placeholder={DEMO_TEST_PASSWORD}
+                  value={password}
+                  onChangeText={setPassword}
+                  secureTextEntry
+                  accessibilityLabel="Parola contului demo"
+                />
+                {errors.password ? <Text style={styles.errorText}>{errors.password}</Text> : null}
+              </View>
+              <TouchableOpacity
+                style={[styles.btn, loading && styles.btnDisabled]}
+                onPress={handleSubmit}
+                disabled={loading}
+                accessibilityRole="button"
+              >
+                {loading ? <ActivityIndicator color="#fff" /> : (
+                  <Text style={styles.btnText}>Intră în contul demo local</Text>
+                )}
+              </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.btn, loading && styles.btnDisabled]}
                 onPress={handleDemo}
@@ -231,6 +294,37 @@ export default function LoginScreen() {
               </Text>
             </>
           )}
+          <View style={styles.demoDirectory}>
+            <Text style={styles.demoDirectoryTitle}>Conturi de test locale</Text>
+            <Text style={styles.demoDirectoryHint}>
+              Parola comună: {DEMO_TEST_PASSWORD}. Atinge un cont pentru a completa datele de autentificare.
+            </Text>
+            {DEMO_TEST_ACCOUNTS.map((account) => {
+              const departmentNames = account.departmentIds
+                .map((departmentId) => DEMO_DEPARTMENT_NAMES[departmentId])
+                .filter(Boolean);
+              return (
+                <TouchableOpacity
+                  key={account.id}
+                  style={styles.demoAccountRow}
+                  onPress={() => selectDemoAccount(account)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Selectează contul ${account.username}, ${DEMO_ROLE_LABELS[account.role] || account.role}`}
+                >
+                  <View style={styles.demoAccountIdentity}>
+                    <Text style={styles.demoAccountName}>{account.name}</Text>
+                    <Text style={styles.demoAccountDetails}>
+                      Utilizator: {account.username} · {DEMO_ROLE_LABELS[account.role] || account.role}
+                    </Text>
+                    <Text style={styles.demoAccountDepartments}>
+                      Departamente: {departmentNames.length ? departmentNames.join(', ') : 'personal'}
+                    </Text>
+                  </View>
+                  <Text style={styles.demoAccountSelect}>Selectează</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -321,6 +415,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   demoBtnText: { color: '#5A6A9A', fontWeight: '600', fontSize: 15 },
+  demoDirectory: { backgroundColor: '#F8FAFF', borderRadius: 13, padding: 12, marginTop: 18 },
+  demoDirectoryTitle: { color: '#2C3E6B', fontSize: 14, fontWeight: '800' },
+  demoDirectoryHint: { color: '#7B8AB8', fontSize: 10, lineHeight: 15, marginTop: 4, marginBottom: 5 },
+  demoAccountRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 9, borderTopWidth: 1, borderTopColor: '#E8ECF5' },
+  demoAccountIdentity: { flex: 1 },
+  demoAccountName: { color: '#2C3E6B', fontSize: 11, fontWeight: '800' },
+  demoAccountDetails: { color: '#596A92', fontSize: 10, lineHeight: 15, marginTop: 2 },
+  demoAccountDepartments: { color: '#8B97B2', fontSize: 9, lineHeight: 13 },
+  demoAccountSelect: { color: '#4A6CF7', fontSize: 9, fontWeight: '800' },
   demoFootnote: {
     color: '#9BA8C0',
     fontSize: 12,

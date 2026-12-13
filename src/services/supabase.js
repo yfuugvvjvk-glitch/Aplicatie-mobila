@@ -110,21 +110,35 @@ export const hasDemoSession = async () => {
   return SecureStore.getItemAsync(DEMO_SESSION_KEY);
 };
 
-export const getDemoSessionName = async () => {
-  let sessionValue;
+async function getStoredDemoSession() {
   if (Platform.OS === "web") {
-    try { sessionValue = localStorage.getItem(sanitizeKey(DEMO_SESSION_KEY)); }
-    catch { sessionValue = null; }
-  } else {
-    sessionValue = await SecureStore.getItemAsync(DEMO_SESSION_KEY);
+    try { return localStorage.getItem(sanitizeKey(DEMO_SESSION_KEY)); }
+    catch { return null; }
+  }
+  return SecureStore.getItemAsync(DEMO_SESSION_KEY);
+}
+
+export const getDemoSessionName = async () => {
+  const sessionValue = await getStoredDemoSession();
+  if (sessionValue?.startsWith("id:")) {
+    return sessionValue.split("|name:").slice(1).join("|") || "Utilizator demo";
   }
   return sessionValue?.startsWith("name:")
     ? sessionValue.slice("name:".length)
     : "Utilizator demo";
 };
 
-export const startDemoSession = (name = "Utilizator demo") => {
-  const val = `name:${name.trim()}`;
+export const getDemoSessionUserId = async () => {
+  const sessionValue = await getStoredDemoSession();
+  const match = /^id:([^|]+)\|name:/.exec(sessionValue || "");
+  return match?.[1] || DEMO_USER_ID;
+};
+
+export const isDemoUserId = (userId) =>
+  userId === DEMO_USER_ID || String(userId || "").startsWith("demo-account-");
+
+export const startDemoSession = (name = "Utilizator demo", userId = DEMO_USER_ID) => {
+  const val = `id:${userId}|name:${name.trim()}`;
   if (Platform.OS === "web") {
     try { localStorage.setItem(sanitizeKey(DEMO_SESSION_KEY), val); } catch {}
     return Promise.resolve();

@@ -2,7 +2,7 @@
  * Ecran pentru adăugarea sau editarea unui task
  * Refolosit atât pentru creare cât și pentru editare
  */
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -13,13 +13,32 @@ import {
   KeyboardAvoidingView,
   Keyboard,
   Platform,
-  Switch,
 } from "react-native";
 import DateTimePicker from "@react-native-community/datetimepicker";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { generateId } from "../utils/uuid";
 import { useTask } from "../context/TaskContext";
+import { DEFAULT_CATEGORIES } from "../utils/storage";
 import taskFormSchema from "../config/taskFormSchema.json";
+import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
+import {
+  normalizeTaskFormSchema,
+  TASK_FORM_SCHEMA_STORAGE_KEY,
+} from "../utils/taskFormSchema";
+import { createNextSubTaskOccurrence } from "../utils/recurrence";
+import {
+  getHealthExercisePlan,
+  getSubTaskPlanFields,
+  getVisibleSubTaskDomainDetails,
+} from "../utils/subTaskPlans";
+import { DEMO_TEST_ACCOUNTS } from "../utils/demoAccounts";
+import {
+  formatMedicationDose,
+  isValidMedicationPlan,
+  normalizeMedicationPlans,
+} from "../utils/medicationPlans";
 
 const PRIORITIES = [
   { key: "low", label: "Scăzută", color: "#27AE60", icon: "🟢" },
@@ -27,19 +46,189 @@ const PRIORITIES = [
   { key: "high", label: "Ridicată", color: "#E74C3C", icon: "🔴" },
 ];
 
+function getTaskDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function toLocalDateTimeValue(date) {
+  if (!date) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function normalizeCategory(value) {
+  return String(value || '')
+    .toLocaleLowerCase('ro-RO')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+const CATEGORY_SUBTASK_PRESETS = {
+  munca: [
+    { title: 'Drum (dus)' },
+    { title: 'Lucru' },
+    { title: 'Drum (întoarcerea acasă)' },
+  ],
+  calatorii: [
+    { title: 'Locație' },
+    { title: 'Hotel' },
+    { title: 'Plimbare / vizită' },
+    { title: 'Întoarcere' },
+  ],
+  cumparaturi: [
+    { title: 'Cumpărături la magazin' },
+  ],
+  sarbatori: [
+    { title: 'Cadou' },
+  ],
+  casa: [
+    { title: 'Dat cu mătura' },
+    { title: 'Șters praful' },
+    { title: 'Gătit' },
+  ],
+  studiu: [
+    { title: 'Citit' },
+  ],
+  sanatate: [
+    { title: 'Exercițiu' },
+    { title: 'Medicamente', kind: 'medication' },
+  ],
+};
+
+function getLegacySubTaskDomainDetails(categoryName, task) {
+  const legacy = task?.domainDetails || {};
+  const details = {};
+  const location = task?.location || legacy.location;
+  if (location) details.location = location;
+
+  const fieldsByCategory = {
+    cumparaturi: ['shoppingItems', 'plannedTotalCost'],
+    studiu: ['bookTitle', 'pagesRead', 'totalPages', 'studyMinutes'],
+    calatorii: ['activities', 'hotelName'],
+    casa: ['meetingWith', 'mealName'],
+    sarbatori: ['giftName', 'giftStore', 'giftPrice'],
+  };
+  (fieldsByCategory[categoryName] || []).forEach((field) => {
+    if (legacy[field] !== undefined && legacy[field] !== null && legacy[field] !== '') {
+      details[field] = legacy[field];
+    }
+  });
+  return details;
+}
+
+function parseMetricValues(value) {
+  return value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.includes('='))
+    .reduce((values, entry) => {
+      const separator = entry.indexOf('=');
+      const key = entry.slice(0, separator).trim();
+      const rawValue = entry.slice(separator + 1).trim();
+      if (key) values[key] = /^\d+(?:[.,]\d+)?$/.test(rawValue)
+        ? Number(rawValue.replace(',', '.'))
+        : rawValue;
+      return values;
+    }, {});
+}
+
+function getPlannedDurationMinutes(metricsValue) {
+    const metrics = typeof metricsValue === 'string'
+      ? parseMetricValues(metricsValue)
+      : metricsValue || {};
+    const plannedMinutes = Number(metrics.duration_minutes || metrics.study_minutes || 0);
+    if (plannedMinutes > 0) return plannedMinutes;
+    const rounds = Number(metrics.rounds || metrics.serii || 1);
+    const minutesPerRound = Number(metrics.minutes_per_round || metrics.minute_per_serie || 0);
+    const pauseMinutes = Number(metrics.pause_minutes || metrics.pauza_minute || 0);
+    const secondsPerRound = Number(metrics.seconds_per_round || metrics.seconds || metrics.secunde || 0);
+    const pauseSeconds = Number(metrics.pause_seconds || metrics.pauza || 0);
+    const durationMinutes = minutesPerRound > 0
+      ? rounds * minutesPerRound + Math.max(0, rounds - 1) * pauseMinutes
+      : (rounds * secondsPerRound + Math.max(0, rounds - 1) * pauseSeconds) / 60;
+    return durationMinutes > 0 ? durationMinutes : null;
+}
+
+function getHealthExercisesFromSubTask(item) {
+  const savedExercises = item?.domainDetails?.healthExercises;
+  if (Array.isArray(savedExercises) && savedExercises.length) {
+    return savedExercises.map((exercise) => ({
+      id: exercise.id || generateId(),
+      name: exercise.name || '',
+      repsPerRound: String(exercise.repsPerRound ?? ''),
+      rounds: String(exercise.rounds ?? ''),
+      secondsPerRound: String(exercise.secondsPerRound ?? ''),
+      pauseSeconds: String(exercise.pauseSeconds ?? ''),
+    }));
+  }
+  const legacyMetrics = item?.metricValues || {};
+  if (['reps_per_round', 'rounds', 'seconds_per_round', 'pause_seconds']
+    .some((key) => legacyMetrics[key] != null)) {
+    return [{
+      id: `legacy-${item.id || generateId()}`,
+      name: item.title || 'Exercițiu',
+      repsPerRound: String(legacyMetrics.reps_per_round ?? ''),
+      rounds: String(legacyMetrics.rounds ?? ''),
+      secondsPerRound: String(legacyMetrics.seconds_per_round ?? ''),
+      pauseSeconds: String(legacyMetrics.pause_seconds ?? ''),
+    }];
+  }
+  return [];
+}
+
+function getDateOnly(value) {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return date.toISOString().slice(0, 10) === value ? date : null;
+}
+
+function getLocalDateValue(date) {
+  if (!date) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 export default function AddTaskScreen({ navigation, route }) {
-  const { addTask, updateTask, categories, tasks } = useTask();
+  const {
+    user,
+    addTask,
+    shareDemoTask,
+    updateTask,
+    addCategory,
+    uploadTaskAttachment,
+    categories,
+    tasks,
+  } = useTask();
   const insets = useSafeAreaInsets();
   const editTaskId = route?.params?.taskId;
   const isEdit = !!editTaskId;
-
+  const [taskScope, setTaskScope] = useState(
+    'personal'
+  );
+  const [selectedRecipientIds, setSelectedRecipientIds] = useState([]);
+  const categoryOptions = [
+    ...categories,
+    ...DEFAULT_CATEGORIES.filter((category) =>
+      !categories.some((existingCategory) => existingCategory.id === category.id)
+    ),
+  ];
   // Dacă editare, populăm câmpurile cu datele existente
-  const existingTask = isEdit ? tasks.find((t) => t.id === editTaskId) : null;
+  const existingTask = isEdit
+    ? tasks.find((task) => task.id === editTaskId)
+    : null;
+  const [draftTaskId] = useState(() => generateId());
 
   const [title, setTitle] = useState(existingTask?.title || "");
   const [description, setDescription] = useState(existingTask?.description || "");
   const [priority, setPriority] = useState(existingTask?.priority || "medium");
   const [categoryId, setCategoryId] = useState(existingTask?.categoryId || null);
+  const selectedCategoryName = normalizeCategory(
+    categoryOptions.find((item) => item.id === categoryId)?.name,
+  );
+  const subTaskPresets = CATEGORY_SUBTASK_PRESETS[selectedCategoryName] || [];
   // dueDate stocat ca obiect Date sau null
   const [dueDate, setDueDate] = useState(() => {
     if (!existingTask?.dueDate) return null;
@@ -47,15 +236,121 @@ export default function AddTaskScreen({ navigation, route }) {
     return isNaN(d.getTime()) ? null : d;
   });
   const [showDatePicker, setShowDatePicker] = useState(false);
-  const [hasReminder, setHasReminder] = useState(existingTask?.hasReminder || false);
-  const [reminderMinutesBefore, setReminderMinutesBefore] = useState(existingTask?.reminderMinutesBefore ?? 0);
-  const [reminderRecurrence, setReminderRecurrence] = useState(existingTask?.reminderRecurrence || 'none');
+  const [startsAt, setStartsAt] = useState(() => getTaskDate(existingTask?.startsAt));
+  const [endsAt, setEndsAt] = useState(() => getTaskDate(existingTask?.endsAt));
+  const [schedulePicker, setSchedulePicker] = useState(null);
+  const [reminderAt, setReminderAt] = useState(() =>
+    getTaskDate(existingTask?.reminderAt)
+  );
+  const [taskRecurrence, setTaskRecurrence] = useState(
+    existingTask?.taskRecurrence === 'every_n_days'
+      ? 'selected_dates'
+      : existingTask?.taskRecurrence || 'none'
+  );
+  const [taskRecurrenceDates, setTaskRecurrenceDates] = useState(
+    existingTask?.taskRecurrenceDates || [],
+  );
   const [errors, setErrors] = useState({});
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
-  const configuredFields = [...taskFormSchema.fields]
+  const [formSchema, setFormSchema] = useState(taskFormSchema);
+  const [schemaLoadError, setSchemaLoadError] = useState("");
+  const [subTasks, setSubTasks] = useState(
+    () => {
+      const current = (existingTask?.subTasks || []).map((item) =>
+        typeof item === 'string' ? { id: generateId(), title: item, completed: false } : item
+      );
+      const legacyDetails = getLegacySubTaskDomainDetails(selectedCategoryName, existingTask);
+      const firstSubTaskIndex = current.findIndex((item) => item && typeof item === 'object');
+      if (firstSubTaskIndex >= 0 && Object.keys(legacyDetails).length) {
+        current[firstSubTaskIndex] = {
+          ...current[firstSubTaskIndex],
+          domainDetails: {
+            ...legacyDetails,
+            ...(current[firstSubTaskIndex].domainDetails || {}),
+          },
+        };
+      }
+      return current;
+    }
+  );
+  const [subTaskDraft, setSubTaskDraft] = useState("");
+  const [editingSubTaskId, setEditingSubTaskId] = useState(null);
+  const [editingSubTaskTitle, setEditingSubTaskTitle] = useState("");
+  const [editingSubTaskStart, setEditingSubTaskStart] = useState("");
+  const [editingSubTaskEnd, setEditingSubTaskEnd] = useState("");
+  const [editingSubTaskRecurrence, setEditingSubTaskRecurrence] = useState('none');
+  const [editingSubTaskMetricValues, setEditingSubTaskMetricValues] = useState({});
+  const [editingSubTaskRecurrenceDates, setEditingSubTaskRecurrenceDates] = useState([]);
+  const [editingSubTaskDetails, setEditingSubTaskDetails] = useState('');
+  const [editingSubTaskDomainDetails, setEditingSubTaskDomainDetails] = useState({});
+  const [editingHealthExercises, setEditingHealthExercises] = useState([]);
+  const [editingSubTaskShoppingItems, setEditingSubTaskShoppingItems] = useState([]);
+  const [editingStudyBooks, setEditingStudyBooks] = useState([]);
+  const [editingTravelHotels, setEditingTravelHotels] = useState([]);
+  const [editingGifts, setEditingGifts] = useState([]);
+  const [editingSubTaskRepeatsWithTask, setEditingSubTaskRepeatsWithTask] = useState(true);
+  const [editingSubTaskKind, setEditingSubTaskKind] = useState('standard');
+  const [editingTrackingMetric, setEditingTrackingMetric] = useState('none');
+  const [editingBaselineWeight, setEditingBaselineWeight] = useState('');
+  const [editingMedications, setEditingMedications] = useState([]);
+  const [budgetAmount, setBudgetAmount] = useState(
+    existingTask?.domainDetails?.budgetAmount != null
+      ? String(existingTask.domainDetails.budgetAmount)
+      : ''
+  );
+  const [budgetStart, setBudgetStart] = useState(
+    existingTask?.domainDetails?.budgetStart || ''
+  );
+  const [budgetEnd, setBudgetEnd] = useState(
+    existingTask?.domainDetails?.budgetEnd || ''
+  );
+  const [attachments, setAttachments] = useState(existingTask?.attachments || []);
+  const visibility = 'personal';
+  const assignedMemberIds = existingTask?.assignedMemberIds || [];
+  const targetDepartmentIds = existingTask?.targetDepartmentIds || [];
+  const notificationMethods = ['device'];
+
+  useEffect(() => {
+    let active = true;
+    const loadSchema = async () => {
+      try {
+        const storedSchema = await AsyncStorage.getItem(TASK_FORM_SCHEMA_STORAGE_KEY);
+        if (storedSchema && active) {
+          setFormSchema(normalizeTaskFormSchema(JSON.parse(storedSchema)));
+        }
+      } catch (error) {
+        if (active) {
+          setSchemaLoadError(error.message || "Schema formularului nu a putut fi încărcată.");
+        }
+      }
+    };
+    loadSchema();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const configuredFields = formSchema.fields
+    .map((field) => field.id === 'category' ? { ...field, visible: true } : field)
     .filter((field) => field.visible)
     .sort((left, right) => left.order - right.order);
+
+  const taskRecurrenceAnchor = startsAt || dueDate;
+  const subTaskPlanFields = getSubTaskPlanFields(selectedCategoryName);
+  const healthExercisePlan = getHealthExercisePlan(editingHealthExercises);
+  const isEditingMedication = selectedCategoryName === 'sanatate'
+    && editingSubTaskKind === 'medication';
+  const subTaskDetailsField = {
+    label: 'Note despre activitate (opțional)',
+    placeholder: 'Notează detalii pentru acest subtask',
+  };
+
+  const changeTaskRecurrence = (frequency) => setTaskRecurrence(frequency);
+
+  const changeTaskScope = (nextScope) => {
+    setTaskScope(nextScope);
+  };
 
   const formatDateDisplay = (date) => {
     if (!date || !(date instanceof Date) || isNaN(date.getTime())) return null;
@@ -68,9 +363,51 @@ export default function AddTaskScreen({ navigation, route }) {
 
   const validate = () => {
     const newErrors = {};
-    const titleField = taskFormSchema.fields.find((field) => field.id === "title");
+    const titleField = formSchema.fields.find((field) => field.id === "title");
     if (titleField?.required && title.trim().length < 2) {
       newErrors.title = "Titlul trebuie să aibă minim 2 caractere.";
+    }
+    if (startsAt && endsAt && endsAt <= startsAt) {
+      newErrors.schedule = 'Sfârșitul activității trebuie să fie după început.';
+    }
+    if (taskRecurrence !== 'none' && !dueDate && !startsAt) {
+      newErrors.recurrence = 'Pentru repetare, setează cel puțin un termen sau un început.';
+    }
+    if (taskRecurrence === 'selected_dates') {
+      const startDate = taskRecurrenceAnchor ? getLocalDateValue(taskRecurrenceAnchor) : '';
+      const hasFutureDate = taskRecurrenceDates.some((date) =>
+        getDateOnly(date) && (!startDate || date > startDate),
+      );
+      if (!hasFutureDate) {
+        newErrors.recurrence = 'Alege cel puțin o dată din calendar, după prima apariție.';
+      }
+    }
+    if (reminderAt && notificationMethods.length === 0) {
+      newErrors.reminder = 'Alege cel puțin un mod de notificare.';
+    }
+    if (taskScope === 'recipients' && selectedRecipientIds.length === 0) {
+      newErrors.recipients = 'Selectează cel puțin un utilizator.';
+    }
+    for (const subTask of subTasks) {
+      if (subTask.kind === 'medication') {
+        const medication = subTask.medication;
+        const startDate = getDateOnly(medication?.startDate);
+        const endDate = getDateOnly(medication?.endDate);
+        if (
+          !medication?.name
+          || !medication?.dose
+          || !Number.isInteger(Number(medication?.timesPerDay))
+          || Number(medication.timesPerDay) !== medication.times?.length
+          || !medication.times?.length
+          || medication.times.some((time) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
+          || !startDate
+          || !endDate
+          || endDate < startDate
+        ) {
+          newErrors.subTasks = `Completează numele, doza, orele și perioada pentru „${subTask.title}”.`;
+          break;
+        }
+      }
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -80,16 +417,77 @@ export default function AddTaskScreen({ navigation, route }) {
     if (saving || !validate()) return;
     setSaveError("");
 
+    if (!isEdit && startsAt && startsAt < new Date()) {
+      setSaveError('Nu poți crea taskuri care încep în trecut.');
+      return;
+    }
+    if (startsAt && endsAt) {
+      const overlap = tasks.find((task) =>
+        task.id !== existingTask?.id
+        && task.startsAt
+        && task.endsAt
+        && new Date(task.startsAt) < endsAt
+        && new Date(task.endsAt) > startsAt
+      );
+      if (overlap) {
+        const message = `Intervalul se suprapune cu taskul „${overlap.title}”. Dorești să salvezi oricum?`;
+        if (Platform.OS === 'web') {
+          if (!window.confirm(message)) return;
+        }
+      }
+    }
+
+    const domainDetails = {
+      ...(subTasks.length ? {} : existingTask?.domainDetails || {}),
+      notificationMethods,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      ...(categoryId && categoryOptions.find((item) => item.id === categoryId)?.name === 'Buget'
+        ? {
+          budgetAmount: budgetAmount.trim() ? Number(budgetAmount.replace(',', '.')) : null,
+          budgetStart: budgetStart || null,
+          budgetEnd: budgetEnd || null,
+        }
+        : {}),
+    };
+
+    const recurrenceSeriesId = existingTask?.recurrenceStopped && taskRecurrence !== 'none'
+      ? generateId()
+      : existingTask?.recurrenceSeriesId || existingTask?.id || draftTaskId;
+    const recurrenceStopped = taskRecurrence === 'none'
+      && Boolean(existingTask?.recurrenceStopped
+        || (existingTask?.taskRecurrence && existingTask.taskRecurrence !== 'none'));
     const taskData = {
-      id: existingTask?.id || generateId(),
+      id: existingTask?.id || draftTaskId,
       title: title.trim(),
       description: description.trim(),
       priority,
       categoryId,
       dueDate: dueDate ? dueDate.toISOString() : null,
-      hasReminder,
-      reminderMinutesBefore,
-      reminderRecurrence,
+      startsAt: startsAt ? startsAt.toISOString() : null,
+      endsAt: endsAt ? endsAt.toISOString() : null,
+      hasReminder: Boolean(reminderAt),
+      reminderAt: reminderAt ? reminderAt.toISOString() : null,
+      reminderRecurrence: 'none',
+      taskRecurrence,
+      taskRecurrenceInterval: 1,
+      taskRecurrenceDates: taskRecurrence === 'selected_dates' ? taskRecurrenceDates : [],
+      recurrenceAnchorAt: taskRecurrence === 'none'
+        ? null
+        : taskRecurrence === existingTask?.taskRecurrence && existingTask?.recurrenceAnchorAt
+        ? existingTask.recurrenceAnchorAt
+        : (startsAt || dueDate)?.toISOString() || null,
+      recurrenceIndex: existingTask?.recurrenceIndex || 0,
+      recurrenceSeriesId,
+      recurrenceStopped,
+      taskRecurrenceCount: 1,
+      recurrenceUntil: null,
+      subTasks,
+      attachments,
+      location: subTasks.length ? '' : existingTask?.location || '',
+      domainDetails,
+      visibility: taskScope === 'personal' ? 'personal' : visibility,
+      assignedMemberIds,
+      targetDepartmentIds,
       completed: existingTask?.completed || false,
       createdAt: existingTask?.createdAt || new Date().toISOString(),
       completedAt: existingTask?.completedAt || null,
@@ -98,7 +496,20 @@ export default function AddTaskScreen({ navigation, route }) {
     try {
       setSaving(true);
       Keyboard.dismiss();
-      if (isEdit) {
+      const selectedCategory = categoryOptions.find((item) => item.id === categoryId);
+      if (
+        selectedCategory
+        && taskScope !== 'team'
+        && !categories.some((item) => item.id === selectedCategory.id)
+      ) {
+        await addCategory(selectedCategory);
+      }
+      if (taskScope === 'recipients') {
+        await addTask({ ...taskData, visibility: 'personal' });
+        if (typeof shareDemoTask === 'function') {
+          await shareDemoTask(taskData, selectedRecipientIds);
+        }
+      } else if (isEdit) {
         await updateTask(taskData);
       } else {
         await addTask(taskData);
@@ -122,9 +533,698 @@ export default function AddTaskScreen({ navigation, route }) {
     }
   };
 
-  const onDateDismiss = () => {
-    setShowDatePicker(false);
+  const openSchedulePicker = (field, mode) => setSchedulePicker({ field, mode });
+
+  const onSchedulePickerChange = (event, selectedDate) => {
+    if (Platform.OS === 'android') setSchedulePicker(null);
+    if (event.type === 'dismissed' || !selectedDate) return;
+
+    if (schedulePicker.field === 'recurrenceDate') {
+      const date = getLocalDateValue(selectedDate);
+      setTaskRecurrenceDates((current) => current.includes(date) ? current : [...current, date].sort());
+      setSaveError('');
+      return;
+    }
+    if (schedulePicker.field === 'subTaskRecurrenceDate') {
+      const date = getLocalDateValue(selectedDate);
+      setEditingSubTaskRecurrenceDates((current) =>
+        current.includes(date) ? current : [...current, date].sort(),
+      );
+      setSaveError('');
+      return;
+    }
+    if (schedulePicker.field === 'reminderAt') {
+      if (Platform.OS === 'android') setSchedulePicker(null);
+      if (selectedDate) setReminderAt(selectedDate);
+      setSaveError('');
+      return;
+    }
+    if (schedulePicker.field === 'subTaskStart' || schedulePicker.field === 'subTaskEnd') {
+      const currentValue = schedulePicker.field === 'subTaskStart'
+        ? editingSubTaskStart
+        : editingSubTaskEnd;
+      const nextValue = currentValue ? new Date(currentValue) : new Date();
+      if (schedulePicker.mode === 'date') {
+        nextValue.setFullYear(
+          selectedDate.getFullYear(),
+          selectedDate.getMonth(),
+          selectedDate.getDate(),
+        );
+      } else {
+        nextValue.setHours(selectedDate.getHours(), selectedDate.getMinutes(), 0, 0);
+      }
+      if (schedulePicker.field === 'subTaskStart') {
+        setEditingSubTaskStart(toLocalDateTimeValue(nextValue));
+      } else {
+        setEditingSubTaskEnd(toLocalDateTimeValue(nextValue));
+      }
+      setSaveError('');
+      return;
+    }
+    const currentValue = schedulePicker.field === 'startsAt' ? startsAt : endsAt;
+    const nextValue = currentValue ? new Date(currentValue) : new Date();
+    if (schedulePicker.mode === 'date') {
+      nextValue.setFullYear(
+        selectedDate.getFullYear(),
+        selectedDate.getMonth(),
+        selectedDate.getDate(),
+      );
+      if (!currentValue) nextValue.setHours(schedulePicker.field === 'startsAt' ? 9 : 10, 0, 0, 0);
+    } else {
+      nextValue.setHours(selectedDate.getHours(), selectedDate.getMinutes(), 0, 0);
+    }
+    if (schedulePicker.field === 'startsAt') setStartsAt(nextValue);
+    else setEndsAt(nextValue);
+    setSaveError('');
   };
+
+  const formatTimeDisplay = (date) => date?.toLocaleTimeString('ro-RO', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const addSubTask = () => {
+    const title = subTaskDraft.trim();
+    if (title.length < 2) return;
+    setSubTasks((current) => [
+      ...current,
+      {
+        id: generateId(),
+        title,
+        completed: false,
+        startsAt: null,
+        endsAt: null,
+        recurrence: 'none',
+        recurrenceDates: [],
+        recurrenceIndex: 0,
+        recurrenceSeriesId: null,
+        metricValues: {},
+        details: '',
+        domainDetails: current.length === 0
+          ? getLegacySubTaskDomainDetails(selectedCategoryName, existingTask)
+          : {},
+        kind: 'standard',
+        repeatWithTask: true,
+      },
+    ]);
+    setSubTaskDraft("");
+  };
+
+  const addPresetSubTask = (preset) => {
+    setSubTasks((current) => {
+      const medicationCount = current.filter((item) => item.kind === 'medication').length;
+      return [
+        ...current,
+        {
+          id: generateId(),
+          title: preset.kind === 'medication' && medicationCount
+            ? `${preset.title} ${medicationCount + 1}`
+            : preset.title,
+          completed: false,
+          startsAt: null,
+          endsAt: null,
+          recurrence: 'none',
+          recurrenceDates: [],
+          recurrenceIndex: 0,
+          repeatWithTask: true,
+          metricValues: {},
+          domainDetails: current.length === 0
+            ? getLegacySubTaskDomainDetails(selectedCategoryName, existingTask)
+            : {},
+          kind: preset.kind || 'standard',
+        },
+      ];
+    });
+  };
+
+  const toggleSubTask = (subTaskId) => {
+    setSubTasks((current) => current.map((item) =>
+      item.id === subTaskId
+        ? { ...item, completed: !item.completed, completedAt: !item.completed ? new Date().toISOString() : null }
+        : item
+    ));
+  };
+
+  const openSubTaskEditor = (item) => {
+    setEditingSubTaskId(item.id);
+    setEditingSubTaskTitle(item.title || '');
+    setEditingSubTaskKind(selectedCategoryName === 'sanatate' ? item.kind || 'standard' : 'standard');
+    setEditingSubTaskStart(item.startsAt ? toLocalDateTimeValue(getTaskDate(item.startsAt)) : '');
+    setEditingSubTaskEnd(item.endsAt ? toLocalDateTimeValue(getTaskDate(item.endsAt)) : '');
+    setEditingSubTaskRecurrence(item.recurrence === 'every_n_days'
+      ? 'selected_dates'
+      : item.recurrence || 'none');
+    setEditingSubTaskRecurrenceDates(item.recurrenceDates || []);
+    setEditingSubTaskDetails(item.details || '');
+    setEditingSubTaskDomainDetails(
+      getVisibleSubTaskDomainDetails(selectedCategoryName, item.domainDetails),
+    );
+    setEditingHealthExercises(
+      selectedCategoryName === 'sanatate' ? getHealthExercisesFromSubTask(item) : [],
+    );
+    setEditingSubTaskShoppingItems((item.domainDetails?.shoppingItems || []).map((product) => ({
+      name: product.name || '',
+      quantity: product.quantity || '',
+      unitPrice: product.unitPrice == null ? '' : String(product.unitPrice),
+    })));
+    setEditingStudyBooks((item.domainDetails?.books || []).map((book) => ({
+      title: book.title || '',
+      totalPages: book.totalPages == null ? '' : String(book.totalPages),
+      pagesRead: book.pagesRead == null ? '' : String(book.pagesRead),
+      studyMinutes: book.studyMinutes == null ? '' : String(book.studyMinutes),
+      price: book.price == null ? '' : String(book.price),
+      isNewPurchase: book.isNewPurchase !== false,
+    })));
+    setEditingTravelHotels((item.domainDetails?.hotels || []).map((hotel) => ({
+      name: hotel.name || '',
+      address: hotel.address || '',
+      pricePerNight: hotel.pricePerNight == null ? '' : String(hotel.pricePerNight),
+      nights: hotel.nights == null ? '' : String(hotel.nights),
+      rating: hotel.rating == null ? '' : String(hotel.rating),
+    })));
+    setEditingGifts((item.domainDetails?.gifts || []).map((gift) => ({
+      name: gift.name || '',
+      store: gift.store || '',
+      plannedPrice: gift.plannedPrice == null ? '' : String(gift.plannedPrice),
+      actualPrice: gift.actualPrice == null ? '' : String(gift.actualPrice),
+    })));
+    setEditingSubTaskRepeatsWithTask(item.repeatWithTask !== false);
+    const allowedPlanKeys = new Set(subTaskPlanFields.map((field) => field.key));
+    setEditingSubTaskMetricValues(
+      Object.entries(item.metricValues || {})
+        .filter(([key]) => allowedPlanKeys.has(key))
+        .reduce((values, [key, value]) => ({
+        ...values,
+        [key]: String(value),
+      }), {}),
+    );
+    setEditingTrackingMetric(item.trackingMetrics?.weightKg ? 'weightKg' : 'none');
+    setEditingBaselineWeight(
+      item.metricValues?.body_weight_kg == null
+        ? ''
+        : String(item.metricValues.body_weight_kg),
+    );
+    setEditingMedications(normalizeMedicationPlans(item.medication));
+  };
+
+  const updateSubTaskDomainDetails = (key, value) => {
+    setEditingSubTaskDomainDetails((current) => ({ ...current, [key]: value }));
+  };
+
+  const updateShoppingItem = (index, key, value) => {
+    setEditingSubTaskShoppingItems((current) => current.map((item, itemIndex) =>
+      itemIndex === index ? { ...item, [key]: value } : item
+    ));
+  };
+
+  const updateHealthExercise = (id, key, value) => {
+    setEditingHealthExercises((current) => current.map((exercise) =>
+      exercise.id === id ? { ...exercise, [key]: value } : exercise
+    ));
+  };
+
+  const updateMedication = (id, key, value) => {
+    setEditingMedications((current) => current.map((medication) =>
+      medication.id === id ? { ...medication, [key]: value } : medication
+    ));
+  };
+
+  const updateMedicationTime = (id, index, value) => {
+    setEditingMedications((current) => current.map((medication) => (
+      medication.id === id
+        ? {
+          ...medication,
+          times: medication.times.map((time, timeIndex) => timeIndex === index ? value : time),
+        }
+        : medication
+    )));
+  };
+
+  const setMedicationTimesPerDay = (medication, value) => {
+    if (!/^\d*$/.test(value)) return;
+    const count = Math.min(Number(value || 0), 12);
+    setEditingMedications((current) => current.map((item) => item.id === medication.id
+      ? {
+        ...item,
+        timesPerDay: value,
+        times: Array.from({ length: count }, (_, index) => item.times[index] || ''),
+      }
+      : item
+    ));
+  };
+
+  const extendSubTask = (minutes = 5) => {
+    if (!editingSubTaskStart) {
+      setSaveError('Setează mai întâi începutul subtaskului.');
+      return;
+    }
+    const startDate = getTaskDate(editingSubTaskStart);
+    const endDate = editingSubTaskEnd ? getTaskDate(editingSubTaskEnd) : new Date(startDate.getTime());
+    const nextEnd = new Date(endDate.getTime() + minutes * 60 * 1000);
+    if (endsAt && nextEnd > endsAt) {
+      setSaveError('Extinderea depășește intervalul taskului principal. Modifică și sfârșitul taskului principal.');
+      return;
+    }
+    setEditingSubTaskEnd(toLocalDateTimeValue(nextEnd));
+    setSaveError('');
+  };
+
+  const shortenSubTask = (minutes = 5) => {
+    if (!editingSubTaskStart) {
+      setSaveError('Setează mai întâi începutul subtaskului.');
+      return;
+    }
+    const startDate = getTaskDate(editingSubTaskStart);
+    const endDate = editingSubTaskEnd ? getTaskDate(editingSubTaskEnd) : new Date(startDate.getTime());
+    const nextEnd = new Date(endDate.getTime() - minutes * 60 * 1000);
+    if (nextEnd <= startDate) {
+      setSaveError('Subtaskul nu poate avea o durată negativă sau zero.');
+      return;
+    }
+    setEditingSubTaskEnd(toLocalDateTimeValue(nextEnd));
+    setSaveError('');
+  };
+
+  const saveSubTaskEdit = () => {
+    const title = editingSubTaskTitle.trim();
+    if (title.length < 2) {
+      setSaveError('Titlul subtaskului trebuie să aibă cel puțin 2 caractere.');
+      return;
+    }
+    const startDate = editingSubTaskStart ? getTaskDate(editingSubTaskStart) : null;
+    const endDate = editingSubTaskEnd ? getTaskDate(editingSubTaskEnd) : null;
+    const originalSubTask = subTasks.find((item) =>
+      typeof item !== 'string' && item.id === editingSubTaskId,
+    );
+    const isLaterRecurrence = Number(originalSubTask?.recurrenceIndex || 0) > 0;
+    if (startDate && endDate && endDate <= startDate) {
+      setSaveError('Sfârșitul subtaskului trebuie să fie după început.');
+      return;
+    }
+    if (!isLaterRecurrence && startsAt && startDate && startDate < startsAt) {
+      setSaveError('Subtaskul începe înainte de intervalul taskului principal.');
+      return;
+    }
+    if (!isLaterRecurrence && endsAt && endDate && endDate > endsAt) {
+      setSaveError('Subtaskul depășește intervalul taskului principal. Extinde sau scurtează taskul.');
+      return;
+    }
+    if (editingSubTaskRecurrence !== 'none' && (!startDate || !endDate)) {
+      setSaveError('Setează începutul și sfârșitul subtaskului pentru a-l repeta.');
+      return;
+    }
+    if (editingSubTaskRecurrence === 'selected_dates') {
+      const startDateValue = startDate ? getLocalDateValue(startDate) : '';
+      const hasFutureDate = editingSubTaskRecurrenceDates.some((date) =>
+        getDateOnly(date) && (!startDateValue || date > startDateValue),
+      );
+      if (!hasFutureDate) {
+        setSaveError('Alege cel puțin o dată din calendar, după prima apariție a subtaskului.');
+        return;
+      }
+    }
+    const parsedMetrics = {};
+    const planFieldsByKey = new Map(subTaskPlanFields.map((field) => [field.key, field]));
+    for (const [key, rawValue] of Object.entries(editingSubTaskMetricValues)) {
+      const value = String(rawValue ?? '').trim();
+      const field = planFieldsByKey.get(key);
+      if (!field || !value) continue;
+      const numericValue = Number(value.replace(',', '.'));
+      if (!Number.isFinite(numericValue) || numericValue < 0) {
+        setSaveError(`Introdu o valoare numerică validă pentru „${field.label}”.`);
+        return;
+      }
+      parsedMetrics[key] = numericValue;
+    }
+    const trackingMetrics = {
+      weightKg: editingTrackingMetric === 'weightKg',
+      calories: false,
+    };
+    if (trackingMetrics.weightKg) {
+      const baselineWeight = Number(editingBaselineWeight.replace(',', '.'));
+      if (!Number.isFinite(baselineWeight) || baselineWeight <= 0) {
+        setSaveError('Introdu greutatea de referință în kg pentru a o compara la finalizare.');
+        return;
+      }
+      parsedMetrics.body_weight_kg = baselineWeight;
+    } else {
+      delete parsedMetrics.body_weight_kg;
+    }
+    let medicationPlans = [];
+    if (isEditingMedication) {
+      medicationPlans = editingMedications.map((medication) => ({
+        ...medication,
+        name: medication.name.trim(),
+        doseAmount: medication.doseAmount.trim(),
+        doseUnit: medication.doseUnit.trim(),
+      }));
+      if (!medicationPlans.length) {
+        setSaveError('Adaugă cel puțin un medicament în acest subtask.');
+        return;
+      }
+      if (!medicationPlans.every(isValidMedicationPlan)) {
+        setSaveError('Completează pentru fiecare medicament numele, cantitatea și unitatea, orele zilnice și perioada de administrare.');
+        return;
+      }
+    }
+    let healthExercises = [];
+    if (selectedCategoryName === 'sanatate' && !isEditingMedication) {
+      for (const exercise of editingHealthExercises) {
+        const name = exercise.name.trim();
+        const repsValue = exercise.repsPerRound.trim();
+        const roundsValue = exercise.rounds.trim();
+        const secondsValue = exercise.secondsPerRound.trim();
+        const pauseValue = exercise.pauseSeconds.trim();
+        if (!name && !repsValue && !roundsValue && !secondsValue && !pauseValue) continue;
+
+        const repsPerRound = Number(repsValue);
+        const roundsCount = Number(roundsValue);
+        const secondsPerRound = Number(secondsValue.replace(',', '.'));
+        const pauseSeconds = pauseValue ? Number(pauseValue.replace(',', '.')) : 0;
+        if (
+          name.length < 2
+          || !Number.isInteger(repsPerRound)
+          || repsPerRound < 1
+          || !Number.isInteger(roundsCount)
+          || roundsCount < 1
+          || !Number.isFinite(secondsPerRound)
+          || secondsPerRound <= 0
+          || !Number.isFinite(pauseSeconds)
+          || pauseSeconds < 0
+        ) {
+          setSaveError('Completează pentru fiecare exercițiu numele, repetările pe serie, numărul de serii și timpul; pauza este opțională.');
+          return;
+        }
+        healthExercises.push({
+          id: exercise.id,
+          name,
+          repsPerRound,
+          rounds: roundsCount,
+          secondsPerRound,
+          pauseSeconds,
+        });
+      }
+    }
+    const healthPlan = getHealthExercisePlan(healthExercises);
+    if (healthExercises.length && healthPlan.durationSeconds > 0) {
+      parsedMetrics.duration_minutes = healthPlan.durationSeconds / 60;
+    }
+    const rounds = Number(parsedMetrics.rounds || parsedMetrics.serii || 1);
+    const minutesPerRound = Number(parsedMetrics.minutes_per_round || parsedMetrics.minute_per_serie || 0);
+    const pauseMinutes = Number(parsedMetrics.pause_minutes || parsedMetrics.pauza_minute || 0);
+    const secondsPerRound = Number(parsedMetrics.seconds_per_round || parsedMetrics.seconds || parsedMetrics.secunde || 0);
+    const pauseSeconds = Number(parsedMetrics.pause_seconds || parsedMetrics.pauza || 0);
+    const plannedMinutes = Number(parsedMetrics.duration_minutes || parsedMetrics.study_minutes || 0);
+    const requiredSeconds = selectedCategoryName === 'sanatate'
+      ? healthPlan.durationSeconds
+      : plannedMinutes > 0
+      ? plannedMinutes * 60
+      : minutesPerRound > 0
+      ? (rounds * minutesPerRound + Math.max(0, rounds - 1) * pauseMinutes) * 60
+      : rounds * secondsPerRound + Math.max(0, rounds - 1) * pauseSeconds;
+    if (requiredSeconds > 0 && (!startDate || !endDate)) {
+      setSaveError('Setează intervalul subtaskului pentru a verifica dacă planul încape în timpul alocat.');
+      return;
+    }
+    if (requiredSeconds > 0 && startDate && endDate) {
+      const availableSeconds = Math.floor((endDate.getTime() - startDate.getTime()) / 1000);
+      if (requiredSeconds > availableSeconds) {
+        setSaveError(
+          `Planul necesită ${Math.ceil(requiredSeconds)} secunde, iar intervalul subtaskului are ${availableSeconds}. Extinde intervalul sau scurtează exercițiile/pauzele.`
+        );
+        return;
+      }
+    }
+    let subTaskDomainDetails = getVisibleSubTaskDomainDetails(
+      selectedCategoryName,
+      editingSubTaskDomainDetails,
+    );
+    if (selectedCategoryName === 'sanatate') {
+      subTaskDomainDetails = { ...subTaskDomainDetails };
+      if (isEditingMedication || !healthExercises.length) {
+        delete subTaskDomainDetails.healthExercises;
+      } else {
+        subTaskDomainDetails.healthExercises = healthExercises;
+      }
+    }
+    if (selectedCategoryName === 'calatorii') {
+      const hotels = editingTravelHotels
+        .map((hotel) => {
+          const pricePerNight = hotel.pricePerNight.trim()
+            ? Number(hotel.pricePerNight.replace(',', '.'))
+            : null;
+          const nights = hotel.nights.trim()
+            ? Number(hotel.nights)
+            : null;
+          return {
+            name: hotel.name.trim(),
+            address: hotel.address.trim(),
+            pricePerNight,
+            nights,
+            totalCost: pricePerNight != null && nights != null
+              ? pricePerNight * nights
+              : null,
+            rating: hotel.rating.trim() ? Number(hotel.rating) : null,
+          };
+        })
+        .filter((hotel) => hotel.name);
+      subTaskDomainDetails = {
+        ...subTaskDomainDetails,
+        hotels,
+        hotelName: hotels.map((hotel) => hotel.name).join(', ') || subTaskDomainDetails.hotelName || '',
+        plannedTotalCost: hotels.reduce((total, hotel) => total + (hotel.totalCost || 0), 0),
+      };
+    }
+    if (selectedCategoryName === 'studiu') {
+      const books = editingStudyBooks
+        .map((book) => ({
+          title: book.title.trim(),
+          totalPages: book.totalPages.trim() ? Number(book.totalPages) : null,
+          pagesRead: book.pagesRead.trim() ? Number(book.pagesRead) : null,
+          studyMinutes: book.studyMinutes.trim() ? Number(book.studyMinutes.replace(',', '.')) : null,
+          price: book.isNewPurchase && book.price.trim() ? Number(book.price.replace(',', '.')) : null,
+          isNewPurchase: book.isNewPurchase,
+        }))
+        .filter((book) => book.title);
+      subTaskDomainDetails = {
+        ...subTaskDomainDetails,
+        books,
+        bookTitle: books[0]?.title || subTaskDomainDetails.bookTitle || '',
+        pagesRead: books.reduce((total, book) => total + (book.pagesRead || 0), 0),
+        totalPages: books.reduce((total, book) => total + (book.totalPages || 0), 0),
+        studyMinutes: books.reduce((total, book) => total + (book.studyMinutes || 0), 0),
+      };
+    }
+    if (selectedCategoryName === 'cumparaturi') {
+      const shoppingItems = [];
+      for (const product of editingSubTaskShoppingItems) {
+        const name = product.name.trim();
+        const quantity = product.quantity.trim();
+        const rawUnitPrice = product.unitPrice.trim();
+        if (!name && !quantity && !rawUnitPrice) continue;
+        const amount = Number(quantity.match(/[\d]+(?:[.,]\d+)?/)?.[0]?.replace(',', '.'));
+        const unitPrice = Number(rawUnitPrice.replace(',', '.'));
+        if (
+          !name
+          || !quantity
+          || !Number.isFinite(amount)
+          || amount <= 0
+          || !rawUnitPrice
+          || !Number.isFinite(unitPrice)
+          || unitPrice < 0
+        ) {
+          setSaveError('Completează pentru fiecare produs numele, cantitatea și prețul pe unitate.');
+          return;
+        }
+        shoppingItems.push({
+          name,
+          quantity,
+          unitPrice,
+          estimatedPrice: amount * unitPrice,
+          bought: false,
+        });
+      }
+      subTaskDomainDetails = {
+        ...subTaskDomainDetails,
+        shoppingItems,
+        plannedTotalCost: shoppingItems.length
+          ? shoppingItems.reduce((total, item) => total + item.estimatedPrice, 0)
+          : null,
+      };
+    } else if (selectedCategoryName === 'sarbatori') {
+      const gifts = editingGifts
+        .map((gift) => ({
+          name: gift.name.trim(),
+          store: gift.store.trim(),
+          plannedPrice: gift.plannedPrice.trim()
+            ? Number(gift.plannedPrice.replace(',', '.'))
+            : null,
+          actualPrice: gift.actualPrice.trim()
+            ? Number(gift.actualPrice.replace(',', '.'))
+            : null,
+        }))
+        .filter((gift) => gift.name);
+      subTaskDomainDetails = {
+        ...subTaskDomainDetails,
+        gifts,
+        giftName: gifts.map((gift) => gift.name).join(', ') || subTaskDomainDetails.giftName || '',
+        giftStore: gifts.map((gift) => gift.store).filter(Boolean).join(', ') || subTaskDomainDetails.giftStore || '',
+        giftPrice: gifts.reduce((total, gift) => total + (gift.plannedPrice || 0), 0),
+      };
+    }
+    setSubTasks((current) => {
+      const currentItem = current.find((item) =>
+        typeof item !== 'string' && item.id === editingSubTaskId,
+      );
+      const seriesId = currentItem?.recurrenceSeriesId || currentItem?.id;
+      return current.map((item) => {
+        if (typeof item === 'string') return item;
+        if (item.id === editingSubTaskId) {
+          return {
+          ...item,
+          title,
+          kind: isEditingMedication ? 'medication' : 'standard',
+          startsAt: startDate ? startDate.toISOString() : null,
+          endsAt: endDate ? endDate.toISOString() : null,
+          recurrence: editingSubTaskRecurrence,
+          recurrenceDates: editingSubTaskRecurrence === 'selected_dates'
+            ? editingSubTaskRecurrenceDates
+            : [],
+          recurrenceAnchorAt: item.recurrenceAnchorAt || (startDate ? startDate.toISOString() : null),
+          recurrenceIndex: item.recurrenceIndex || 0,
+          recurrenceSeriesId: item.recurrenceSeriesId || item.id,
+          details: editingSubTaskDetails.trim(),
+          domainDetails: subTaskDomainDetails,
+          repeatWithTask: editingSubTaskRepeatsWithTask,
+          trackingMetrics,
+          metricValues: parsedMetrics,
+          ...(isEditingMedication
+            ? {
+              medication: { medications: medicationPlans },
+            }
+            : { medication: null }),
+          };
+        }
+        if (editingSubTaskRecurrence === 'none'
+          && (item.recurrenceSeriesId || item.id) === seriesId) {
+          return { ...item, recurrence: 'none', recurrenceDates: [] };
+        }
+        return item;
+      });
+    });
+    setEditingSubTaskId(null);
+  };
+
+  const deleteSubTask = (subTaskId) => {
+    setSubTasks((current) => current.filter((item) => item.id !== subTaskId));
+    if (editingSubTaskId === subTaskId) setEditingSubTaskId(null);
+  };
+
+  const repeatSubTask = (item) => {
+    if (!item.startsAt || !item.endsAt) {
+      setSaveError('Setează începutul și sfârșitul subtaskului înainte de repetare.');
+      return;
+    }
+    if (!item.recurrence || item.recurrence === 'none') {
+      setSaveError('Alege mai întâi frecvența de repetare a subtaskului.');
+      return;
+    }
+    const seriesId = item.recurrenceSeriesId || item.id;
+    const series = subTasks.filter((subTask) =>
+      typeof subTask !== 'string'
+        && (subTask.recurrenceSeriesId || subTask.id) === seriesId,
+    );
+    const latest = series.reduce((last, subTask) =>
+      Number(subTask.recurrenceIndex || 0) > Number(last.recurrenceIndex || 0)
+        ? subTask
+        : last,
+    item);
+    const nextOccurrence = createNextSubTaskOccurrence(latest);
+    if (!nextOccurrence) {
+      setSaveError('Nu mai există date selectate pentru repetarea acestui subtask.');
+      return;
+    }
+    setSubTasks((current) => [...current, { ...nextOccurrence, recurrenceSeriesId: seriesId }]);
+  };
+
+  const pickPhoto = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      setSaveError("Permite accesul la galerie pentru a atașa o poză.");
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsMultipleSelection: true,
+      selectionLimit: 5,
+      quality: 0.75,
+    });
+    if (!result.canceled) {
+      const nextAttachments = await Promise.all(result.assets.map(async (asset) => {
+        const attachment = {
+          id: generateId(),
+          type: 'image',
+          name: asset.fileName || 'Poza',
+          uri: asset.uri,
+          mimeType: asset.mimeType || 'image/jpeg',
+        };
+        try {
+          return await uploadTaskAttachment(attachment);
+        } catch (error) {
+          setSaveError(error.message || 'Poza nu a putut fi urcată în cloud.');
+          return attachment;
+        }
+      }));
+      setAttachments((current) => [...current, ...nextAttachments]);
+    }
+  };
+
+  const pickDocument = async () => {
+    const result = await DocumentPicker.getDocumentAsync({
+      type: ['application/pdf', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/json'],
+      copyToCacheDirectory: true,
+      multiple: true,
+    });
+    if (!result.canceled) {
+      const nextAttachments = await Promise.all(result.assets.map(async (asset) => {
+        const attachment = {
+          id: generateId(),
+          type: 'document',
+          name: asset.name,
+          uri: asset.uri,
+          mimeType: asset.mimeType,
+          size: asset.size,
+        };
+        try {
+          return await uploadTaskAttachment(attachment);
+        } catch (error) {
+          setSaveError(error.message || 'Fișierul nu a putut fi urcat în cloud.');
+          return attachment;
+        }
+      }));
+      setAttachments((current) => [...current, ...nextAttachments]);
+    }
+  };
+
+  const renderSubTaskDomainTextField = (key, label, placeholder, options = {}) => (
+    <View style={styles.field}>
+      <Text style={styles.label}>{label}</Text>
+      <TextInput
+        style={options.multiline ? [styles.input, styles.textArea] : styles.input}
+        value={String(editingSubTaskDomainDetails[key] ?? '')}
+        onChangeText={(value) => {
+          if (options.numeric && !/^\d*(?:[.,]\d{0,2})?$/.test(value)) return;
+          updateSubTaskDomainDetails(key, value);
+        }}
+        placeholder={placeholder}
+        keyboardType={options.numeric ? 'decimal-pad' : 'default'}
+        multiline={Boolean(options.multiline)}
+        textAlignVertical={options.multiline ? 'top' : 'auto'}
+        maxLength={options.multiline ? 1000 : 200}
+        accessibilityLabel={label}
+      />
+    </View>
+  );
 
   const renderField = (field) => {
     switch (field.id) {
@@ -134,7 +1234,7 @@ export default function AddTaskScreen({ navigation, route }) {
             <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
             <TextInput
               style={[styles.input, errors.title && styles.inputError]}
-              placeholder="ex: Pregătire prezentare..."
+              placeholder="Titlul activității"
               value={title}
               onChangeText={(value) => { setTitle(value); setSaveError(""); }}
               maxLength={100}
@@ -190,50 +1290,79 @@ export default function AddTaskScreen({ navigation, route }) {
                 </TouchableOpacity>
               ))}
             </View>
+            {categoryOptions.find((item) => item.id === categoryId)?.name === 'Buget' ? (
+              <View style={styles.field}>
+                <Text style={styles.label}>Bugetul perioadei</Text>
+                <TextInput
+                  style={styles.input}
+                  value={budgetAmount}
+                  onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value) && setBudgetAmount(value)}
+                  keyboardType="decimal-pad"
+                  placeholder="Suma alocată (lei)"
+                  accessibilityLabel="Suma bugetată"
+                />
+                <View style={styles.shoppingItemRow}>
+                  <TextInput
+                    style={[styles.input, styles.shoppingItemInput]}
+                    value={budgetStart}
+                    onChangeText={setBudgetStart}
+                    placeholder="AAAA-LL-ZZ"
+                    keyboardType="numbers-and-punctuation"
+                    accessibilityLabel="Data de început a bugetului"
+                  />
+                  <TextInput
+                    style={[styles.input, styles.shoppingItemInput]}
+                    value={budgetEnd}
+                    onChangeText={setBudgetEnd}
+                    placeholder="AAAA-LL-ZZ"
+                    keyboardType="numbers-and-punctuation"
+                    accessibilityLabel="Data de sfârșit a bugetului"
+                  />
+                </View>
+              </View>
+            ) : null}
           </View>
         );
       case "category":
         return (
           <View style={styles.field}>
             <Text style={styles.label}>{field.label}</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={styles.categoryRow}>
+            <View style={styles.categoryRow}>
+              <TouchableOpacity
+                style={[styles.categoryChip, !categoryId && styles.categoryActive]}
+                onPress={() => setCategoryId(null)}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.categoryText, !categoryId && styles.categoryTextActive]}>
+                  Niciuna
+                </Text>
+              </TouchableOpacity>
+              {categoryOptions.map((category) => (
                 <TouchableOpacity
-                  style={[styles.categoryChip, !categoryId && styles.categoryActive]}
-                  onPress={() => setCategoryId(null)}
+                  key={category.id}
+                  style={[
+                    styles.categoryChip,
+                    categoryId === category.id && {
+                      backgroundColor: category.color,
+                      borderColor: category.color,
+                    },
+                  ]}
+                  onPress={() => setCategoryId(category.id)}
                   accessibilityRole="button"
+                  accessibilityState={{ selected: categoryId === category.id }}
                 >
-                  <Text style={[styles.categoryText, !categoryId && styles.categoryTextActive]}>
-                    Niciuna
+                  <Text style={styles.categoryIcon}>{category.icon}</Text>
+                  <Text
+                    style={[
+                      styles.categoryText,
+                      categoryId === category.id && styles.categoryTextActive,
+                    ]}
+                  >
+                    {category.name}
                   </Text>
                 </TouchableOpacity>
-                {categories.map((category) => (
-                  <TouchableOpacity
-                    key={category.id}
-                    style={[
-                      styles.categoryChip,
-                      categoryId === category.id && {
-                        backgroundColor: category.color,
-                        borderColor: category.color,
-                      },
-                    ]}
-                    onPress={() => setCategoryId(category.id)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: categoryId === category.id }}
-                  >
-                    <Text style={styles.categoryIcon}>{category.icon}</Text>
-                    <Text
-                      style={[
-                        styles.categoryText,
-                        categoryId === category.id && styles.categoryTextActive,
-                      ]}
-                    >
-                      {category.name}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </ScrollView>
+              ))}
+            </View>
           </View>
         );
       case "dueDate":
@@ -321,95 +1450,163 @@ export default function AddTaskScreen({ navigation, route }) {
                 <Text style={styles.dateConfirmText}>Confirmă data</Text>
               </TouchableOpacity>
             )}
+            <Text style={styles.helperText}>
+              Termenul-limită stabilește întârzierea: taskul devine întârziat după această zi dacă nu este finalizat. Primești automat un reminder local la 18:00 în ziua termenului dacă ai selectat notificarea pe dispozitiv/vibrația, ai permis notificările, iar ora nu a trecut.
+            </Text>
           </View>
         );
+      case "startsAt":
+      case "endsAt": {
+        const isStart = field.id === 'startsAt';
+        const value = isStart ? startsAt : endsAt;
+        const setValue = isStart ? setStartsAt : setEndsAt;
+        return (
+          <View style={styles.field}>
+            <Text style={styles.label}>{field.label}</Text>
+            {Platform.OS === 'web' ? (
+              <View style={styles.dateRow}>
+                <View style={[styles.dateBtn, { flex: 1 }]}>
+                  <Text style={styles.dateIcon}>{isStart ? '▶️' : '⏹️'}</Text>
+                  <input
+                    type="datetime-local"
+                    value={toLocalDateTimeValue(value)}
+                    onChange={(event) => {
+                      const nextValue = event.target.value ? getTaskDate(event.target.value) : null;
+                      setValue(nextValue);
+                      setSaveError('');
+                    }}
+                    aria-label={field.label}
+                    style={{
+                      flex: 1,
+                      border: 'none',
+                      outline: 'none',
+                      fontSize: 15,
+                      color: value ? '#2C3E6B' : '#9BA8C0',
+                      backgroundColor: 'transparent',
+                      cursor: 'pointer',
+                    }}
+                  />
+                </View>
+                {value && (
+                  <TouchableOpacity
+                    style={styles.dateClearBtn}
+                    onPress={() => setValue(null)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Șterge ${field.label.toLowerCase()}`}
+                  >
+                    <Text style={styles.dateClearText}>✕</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            ) : (
+              <View style={styles.dateTimeControls}>
+                <TouchableOpacity
+                  style={styles.dateBtn}
+                  onPress={() => openSchedulePicker(field.id, 'date')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Alege data pentru ${field.label.toLowerCase()}`}
+                >
+                  <Text style={styles.dateIcon}>📅</Text>
+                  <Text style={value ? styles.dateBtnText : styles.datePlaceholder}>
+                    {value ? formatDateDisplay(value) : 'Alege data'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.dateBtn}
+                  onPress={() => openSchedulePicker(field.id, 'time')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Alege ora pentru ${field.label.toLowerCase()}`}
+                >
+                  <Text style={styles.dateIcon}>🕐</Text>
+                  <Text style={value ? styles.dateBtnText : styles.datePlaceholder}>
+                    {value ? formatTimeDisplay(value) : 'Alege ora'}
+                  </Text>
+                </TouchableOpacity>
+                {value && (
+                  <TouchableOpacity
+                    style={styles.dateClearBtn}
+                    onPress={() => setValue(null)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Șterge ${field.label.toLowerCase()}`}
+                  >
+                    <Text style={styles.dateClearText}>✕</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+            <Text style={styles.helperText}>
+              {isStart
+                ? 'Alege data și ora la care începe activitatea.'
+                : 'Aceasta este ora până la care ar trebui să se termine activitatea. Depășirea ei nu marchează taskul ca întârziat; acest lucru îl face termenul-limită.'}
+            </Text>
+            {errors.schedule ? <Text style={styles.errorText}>{errors.schedule}</Text> : null}
+          </View>
+        );
+      }
       case "reminder":
         return (
           <View style={styles.field}>
-            {/* Toggle principal reminder */}
-            <View style={styles.reminderRow}>
-              <View>
-                <Text style={styles.label}>{field.label}</Text>
-                <Text style={styles.reminderSub}>
-                  {hasReminder ? 'Notificare activă 🔔' : 'Fără notificare'}
+            <Text style={styles.label}>{field.label}</Text>
+            <Text style={styles.reminderOptionLabel}>Notificare locală pe dispozitiv</Text>
+            <View style={styles.reminderTimeRow}>
+              <View style={[styles.reminderTimeChip, styles.reminderTimeChipActive]}>
+                <Text style={[styles.reminderTimeText, styles.reminderTimeTextActive]}>
+                  🔔 Notificare pe acest dispozitiv
                 </Text>
               </View>
-              <Switch
-                value={hasReminder}
-                onValueChange={setHasReminder}
-                trackColor={{ false: "#D0D8F0", true: "#4A6CF7" }}
-                thumbColor={hasReminder ? "#fff" : "#f4f3f4"}
-                accessibilityLabel={field.label}
-              />
             </View>
-
-            {/* Opțiuni avansate — afișate doar când reminder e activ */}
-            {hasReminder && (
-              <View style={styles.reminderOptions}>
-                {/* Timp înainte */}
-                <Text style={styles.reminderOptionLabel}>⏱️ Notifică cu:</Text>
-                <View style={styles.reminderTimeRow}>
-                  {[
-                    { key: 0, label: 'La ora 9:00' },
-                    { key: 30, label: '30 min' },
-                    { key: 60, label: '1 oră' },
-                    { key: 1440, label: '1 zi' },
-                    { key: 2880, label: '2 zile' },
-                  ].map((opt) => (
-                    <TouchableOpacity
-                      key={opt.key}
-                      style={[
-                        styles.reminderTimeChip,
-                        reminderMinutesBefore === opt.key && styles.reminderTimeChipActive,
-                      ]}
-                      onPress={() => setReminderMinutesBefore(opt.key)}
-                    >
-                      <Text style={[
-                        styles.reminderTimeText,
-                        reminderMinutesBefore === opt.key && styles.reminderTimeTextActive,
-                      ]}>
-                        {opt.label}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                {/* Recurență */}
-                <Text style={[styles.reminderOptionLabel, { marginTop: 10 }]}>🔄 Recurență:</Text>
-                <View style={styles.reminderTimeRow}>
-                  {[
-                    { key: 'none', label: 'O dată' },
-                    { key: 'daily', label: 'Zilnic' },
-                    { key: 'permanent', label: 'Permanent' },
-                  ].map((opt) => (
-                    <TouchableOpacity
-                      key={opt.key}
-                      style={[
-                        styles.reminderTimeChip,
-                        reminderRecurrence === opt.key && styles.reminderTimeChipActive,
-                      ]}
-                      onPress={() => setReminderRecurrence(opt.key)}
-                    >
-                      <Text style={[
-                        styles.reminderTimeText,
-                        reminderRecurrence === opt.key && styles.reminderTimeTextActive,
-                      ]}>
-                        {opt.label}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                {/* Explicație recurență */}
-                <Text style={styles.reminderRecurrenceNote}>
-                  {reminderRecurrence === 'daily'
-                    ? '📅 Vei primi notificare în fiecare zi până la finalizare'
-                    : reminderRecurrence === 'permanent'
-                    ? '🔁 Notificare permanentă — nu dispare până o marchezi'
-                    : '🔔 Notificare unică la data scadentă'}
-                </Text>
+            <Text style={styles.helperText}>
+              Se programează pe telefon sau tabletă fără furnizor extern. Pentru SMS ori e-mail, deschide taskul și folosește butonul de trimitere; sistemul îți va cere să confirmi expedierea în aplicația Mesaje sau Mail.
+            </Text>
+            <Text style={[styles.reminderOptionLabel, { marginTop: 10 }]}>Data și ora exactă</Text>
+            {Platform.OS === 'web' ? (
+              <input
+                type="datetime-local"
+                value={toLocalDateTimeValue(reminderAt)}
+                onChange={(event) => {
+                  setReminderAt(event.target.value ? getTaskDate(event.target.value) : null);
+                  setSaveError('');
+                }}
+                aria-label="Data și ora exactă pentru notificare"
+                style={{
+                  width: '100%',
+                  border: '1px solid #D0D8F0',
+                  borderRadius: 12,
+                  padding: '12px',
+                  fontSize: 15,
+                  color: '#2C3E6B',
+                  backgroundColor: '#fff',
+                }}
+              />
+            ) : (
+              <View style={styles.dateTimeControls}>
+                <TouchableOpacity
+                  style={styles.dateBtn}
+                  onPress={() => setSchedulePicker({ field: 'reminderAt', mode: 'datetime' })}
+                >
+                  <Text style={styles.dateBtnText}>
+                    {reminderAt
+                      ? `${formatDateDisplay(reminderAt)} · ${formatTimeDisplay(reminderAt)}`
+                      : 'Alege data și ora'}
+                  </Text>
+                </TouchableOpacity>
+                {reminderAt ? (
+                  <TouchableOpacity
+                    style={styles.dateClearBtn}
+                    onPress={() => setReminderAt(null)}
+                    accessibilityLabel="Șterge notificarea programată"
+                  >
+                    <Text style={styles.dateClearText}>✕</Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
             )}
+            {errors.reminder ? <Text style={styles.errorText}>{errors.reminder}</Text> : null}
+            <Text style={styles.reminderRecurrenceNote}>
+              {reminderAt
+                ? `Notificarea este programată pentru ${reminderAt.toLocaleString('ro-RO')}.`
+                : 'Alege momentul exact; notificarea nu se trimite înainte.'}
+            </Text>
           </View>
         );
       default:
@@ -430,10 +1627,1066 @@ export default function AddTaskScreen({ navigation, route }) {
         <Text style={styles.screenTitle}>
           {isEdit ? "Editare task" : "Task nou"}
         </Text>
+        {schemaLoadError ? <Text style={styles.saveError}>{schemaLoadError}</Text> : null}
 
         {configuredFields.map((field) => (
           <React.Fragment key={field.id}>{renderField(field)}</React.Fragment>
         ))}
+
+        <View style={styles.field}>
+          <Text style={styles.label}>Repetarea task-ului</Text>
+          <Text style={styles.helperText}>
+            Repetarea nu se oprește la sfârșitul activității. O poți opri ulterior editând taskul și selectând „O singură dată”.
+          </Text>
+          <View style={styles.categoryRow}>
+            {[
+              { key: 'none', label: 'O singură dată' },
+              { key: 'daily', label: 'Zilnic' },
+              { key: 'selected_dates', label: 'La interval' },
+              { key: 'weekly', label: 'Săptămânal' },
+              { key: 'monthly', label: 'Lunar' },
+              { key: 'yearly', label: 'Anual' },
+            ].map((option) => (
+              <TouchableOpacity
+                key={option.key}
+                style={[
+                  styles.scopeChip,
+                  taskRecurrence === option.key && styles.scopeChipActive,
+                ]}
+                onPress={() => changeTaskRecurrence(option.key)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: taskRecurrence === option.key }}
+              >
+                <Text style={[
+                  styles.scopeChipText,
+                  taskRecurrence === option.key && styles.scopeChipTextActive,
+                ]}>
+                  {option.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {taskRecurrence === 'selected_dates' ? (
+            <View style={styles.recurrenceControl}>
+              <Text style={styles.recurrenceControlLabel}>Alege datele exacte din calendar</Text>
+              {Platform.OS === 'web' ? (
+                <input
+                  type="date"
+                  min={taskRecurrenceAnchor
+                    ? getLocalDateValue(new Date(taskRecurrenceAnchor.getTime() + 86400000))
+                    : undefined}
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      setTaskRecurrenceDates((current) =>
+                        current.includes(event.target.value)
+                          ? current
+                          : [...current, event.target.value].sort(),
+                      );
+                    }
+                  }}
+                  aria-label="Adaugă o dată exactă pentru repetarea taskului"
+                  style={{
+                    width: '100%',
+                    border: '1px solid #D0D8F0',
+                    borderRadius: 12,
+                    padding: 12,
+                    fontSize: 15,
+                    color: '#2C3E6B',
+                    backgroundColor: '#fff',
+                    marginTop: 8,
+                  }}
+                />
+              ) : (
+                <TouchableOpacity
+                  style={styles.dateBtn}
+                  onPress={() => setSchedulePicker({ field: 'recurrenceDate', mode: 'date' })}
+                  accessibilityLabel="Adaugă o dată exactă pentru repetarea taskului"
+                >
+                  <Text style={styles.dateBtnText}>＋ Alege o dată din calendar</Text>
+                </TouchableOpacity>
+              )}
+              {taskRecurrenceDates.map((date) => (
+                <View key={date} style={styles.dateTimeControls}>
+                  <Text style={styles.dateBtnText}>
+                    {getDateOnly(date)?.toLocaleDateString('ro-RO') || date}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.dateClearBtn}
+                    onPress={() => setTaskRecurrenceDates((current) => current.filter((value) => value !== date))}
+                    accessibilityLabel={`Elimină data ${date}`}
+                  >
+                    <Text style={styles.dateClearText}>✕</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+              <Text style={styles.helperText}>
+                Taskul reapare numai în datele selectate. Adaugă date suplimentare oricând editezi taskul.
+              </Text>
+            </View>
+          ) : null}
+          {taskRecurrence !== 'none' ? (
+            <Text style={styles.helperText}>
+              Zilnic = în fiecare zi; săptămânal = la 7 zile; lunar = în aceeași zi a lunii; anual = în aceeași zi și lună. Aceste recurențe continuă până le oprești manual.
+            </Text>
+          ) : null}
+          {errors.recurrence ? <Text style={styles.errorText}>{errors.recurrence}</Text> : null}
+        </View>
+
+        {schedulePicker && Platform.OS !== 'web' && (
+          <>
+            <DateTimePicker
+              value={
+                (schedulePicker.field === 'startsAt'
+                  ? startsAt
+                  : schedulePicker.field === 'reminderAt'
+                  ? reminderAt
+                  : schedulePicker.field === 'recurrenceDate'
+                  ? new Date()
+                  : schedulePicker.field === 'subTaskRecurrenceDate'
+                  ? new Date()
+                  : schedulePicker.field === 'subTaskStart'
+                  ? getTaskDate(editingSubTaskStart)
+                  : schedulePicker.field === 'subTaskEnd'
+                  ? getTaskDate(editingSubTaskEnd)
+                  : endsAt) || new Date()
+              }
+              mode={schedulePicker.field === 'reminderAt' ? 'datetime' : schedulePicker.mode}
+              display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+              onChange={onSchedulePickerChange}
+            />
+            {Platform.OS === 'ios' && (
+              <TouchableOpacity
+                style={styles.dateConfirmBtn}
+                onPress={() => setSchedulePicker(null)}
+              >
+                <Text style={styles.dateConfirmText}>Confirmă</Text>
+              </TouchableOpacity>
+            )}
+          </>
+        )}
+
+        <View style={styles.field}>
+          <Text style={styles.label}>Subtask-uri / activități din cadrul taskului</Text>
+          {!!subTaskPresets.length && (
+            <>
+              <Text style={styles.helperText}>
+                Activități uzuale pentru {categoryOptions.find((item) => item.id === categoryId)?.name}. Le poți personaliza sau adăuga și altele.
+              </Text>
+              <View style={styles.categoryRow}>
+                {subTaskPresets.map((preset) => (
+                  <TouchableOpacity
+                    key={preset.title}
+                    style={styles.scopeChip}
+                    onPress={() => addPresetSubTask(preset)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Adaugă subtask ${preset.title}`}
+                  >
+                    <Text style={styles.scopeChipText}>＋ {preset.title}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </>
+          )}
+          <View style={styles.subTaskRow}>
+            <TextInput
+              style={[styles.input, styles.subTaskInput]}
+              value={subTaskDraft}
+              onChangeText={setSubTaskDraft}
+              placeholder="Numele activității"
+              maxLength={100}
+              accessibilityLabel="Nume subtask"
+            />
+            <TouchableOpacity
+              style={styles.scopeChipActive}
+              onPress={addSubTask}
+              accessibilityRole="button"
+            >
+              <Text style={styles.scopeChipTextActive}>+ Adaugă</Text>
+            </TouchableOpacity>
+          </View>
+          {errors.subTasks ? <Text style={styles.errorText}>{errors.subTasks}</Text> : null}
+          {subTasks.map((item) => (
+            <View key={item.id}>
+              {editingSubTaskId === item.id ? (
+                <View style={styles.subTaskItem}>
+                  <TextInput
+                    style={styles.input}
+                    value={editingSubTaskTitle}
+                    onChangeText={setEditingSubTaskTitle}
+                    placeholder="Titlul subtaskului"
+                    maxLength={100}
+                  />
+                  {Platform.OS === 'web' ? (
+                    <>
+                      <Text style={styles.label}>Începutul subtaskului — dată și oră</Text>
+                      <input
+                        type="datetime-local"
+                        value={editingSubTaskStart}
+                        onChange={(event) => setEditingSubTaskStart(event.target.value)}
+                        aria-label="Început subtask"
+                        style={{ width: '100%', marginTop: 8, border: '1px solid #D0D8F0', borderRadius: 10, padding: 10 }}
+                      />
+                      <Text style={styles.label}>Sfârșitul subtaskului — dată și oră</Text>
+                      <input
+                        type="datetime-local"
+                        value={editingSubTaskEnd}
+                        onChange={(event) => setEditingSubTaskEnd(event.target.value)}
+                        aria-label="Sfârșit subtask"
+                        style={{ width: '100%', marginTop: 8, border: '1px solid #D0D8F0', borderRadius: 10, padding: 10 }}
+                      />
+                    </>
+                  ) : (
+                    <View style={styles.subTaskActions}>
+                      {[
+                        ['subTaskStart', 'Început'],
+                        ['subTaskEnd', 'Sfârșit'],
+                      ].map(([field, label]) => {
+                        const value = getTaskDate(
+                          field === 'subTaskStart' ? editingSubTaskStart : editingSubTaskEnd,
+                        );
+                        return (
+                          <View key={field} style={styles.subTaskDateGroup}>
+                            <Text style={styles.helperText}>{label}</Text>
+                            <View style={styles.subTaskActions}>
+                              <TouchableOpacity
+                                style={styles.scopeChip}
+                                onPress={() => setSchedulePicker({ field, mode: 'date' })}
+                              >
+                                <Text style={styles.scopeChipText}>
+                                  📅 {value ? formatDateDisplay(value) : 'Data'}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={styles.scopeChip}
+                                onPress={() => setSchedulePicker({ field, mode: 'time' })}
+                              >
+                                <Text style={styles.scopeChipText}>
+                                  🕒 {value ? formatTimeDisplay(value) : 'Ora'}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
+                  {editingSubTaskStart && editingSubTaskEnd ? (
+                    <View style={styles.subTaskActions}>
+                      <TouchableOpacity style={styles.scopeChip} onPress={() => extendSubTask(5)}>
+                        <Text style={styles.scopeChipText}>Extinde cu 5 minute</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={styles.scopeChip} onPress={() => shortenSubTask(5)}>
+                        <Text style={styles.scopeChipText}>Scurtează cu 5 minute</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
+                  <Text style={styles.label}>{subTaskDetailsField.label}</Text>
+                  <TextInput
+                    style={[styles.input, styles.recurrenceInput]}
+                    value={editingSubTaskDetails}
+                    onChangeText={setEditingSubTaskDetails}
+                    placeholder={subTaskDetailsField.placeholder}
+                    maxLength={500}
+                    accessibilityLabel={subTaskDetailsField.label}
+                  />
+                  {selectedCategoryName === 'munca' || selectedCategoryName === 'sanatate' ? (
+                    renderSubTaskDomainTextField(
+                      'location',
+                      selectedCategoryName === 'sanatate' ? 'Sală / locație' : 'Loc de muncă / traseu',
+                      'Locație',
+                    )
+                  ) : null}
+                  {selectedCategoryName === 'calatorii' ? (
+                    <>
+                      {renderSubTaskDomainTextField('location', 'Destinație / adresă', 'Locație')}
+                      <Text style={styles.label}>Hoteluri / cazări în această călătorie</Text>
+                      {editingTravelHotels.map((hotel, index) => (
+                        <View key={`travel-hotel-${index}`} style={styles.shoppingItemEditor}>
+                          <TextInput
+                            style={styles.input}
+                            value={hotel.name}
+                            onChangeText={(value) => setEditingTravelHotels((current) =>
+                              current.map((item, itemIndex) => itemIndex === index ? { ...item, name: value } : item)
+                            )}
+                            placeholder="Numele hotelului"
+                          />
+                          <View style={styles.shoppingItemRow}>
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={hotel.pricePerNight}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value) && setEditingTravelHotels((current) =>
+                                current.map((item, itemIndex) => itemIndex === index ? { ...item, pricePerNight: value } : item)
+                              )}
+                              placeholder="Lei / noapte"
+                              keyboardType="decimal-pad"
+                            />
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={hotel.nights}
+                              onChangeText={(value) => /^\d*$/.test(value) && setEditingTravelHotels((current) =>
+                                current.map((item, itemIndex) => itemIndex === index ? { ...item, nights: value } : item)
+                              )}
+                              placeholder="Număr nopți"
+                              keyboardType="number-pad"
+                            />
+                          </View>
+                          <TextInput
+                            style={styles.input}
+                            value={hotel.address}
+                            onChangeText={(value) => setEditingTravelHotels((current) =>
+                              current.map((item, itemIndex) => itemIndex === index ? { ...item, address: value } : item)
+                            )}
+                            placeholder="Adresă hotel (opțional)"
+                          />
+                          <View style={styles.ratingRow}>
+                            {[1, 2, 3, 4, 5].map((rating) => (
+                              <TouchableOpacity
+                                key={rating}
+                                style={[styles.ratingButton, Number(hotel.rating) >= rating && styles.ratingButtonActive]}
+                                onPress={() => setEditingTravelHotels((current) =>
+                                  current.map((item, itemIndex) => itemIndex === index ? { ...item, rating: String(rating) } : item)
+                                )}
+                                accessibilityRole="radio"
+                                accessibilityState={{ checked: Number(hotel.rating) === rating }}
+                              >
+                                <Text style={[styles.ratingText, Number(hotel.rating) >= rating && styles.ratingTextActive]}>
+                                  ★
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        </View>
+                      ))}
+                      <TouchableOpacity
+                        style={styles.scopeChip}
+                        onPress={() => setEditingTravelHotels((current) => [
+                          ...current,
+                          { name: '', address: '', pricePerNight: '', nights: '', rating: '' },
+                        ])}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.scopeChipText}>＋ Adaugă hotel</Text>
+                      </TouchableOpacity>
+                      {editingTravelHotels.some((hotel) => Number(hotel.pricePerNight) >= 0 && Number(hotel.nights) > 0) ? (
+                        <Text style={styles.helperText}>
+                          Total cazare: {editingTravelHotels.reduce((total, hotel) => {
+                            const price = Number(String(hotel.pricePerNight).replace(',', '.'));
+                            const nights = Number(hotel.nights);
+                            return Number.isFinite(price) && Number.isFinite(nights)
+                              ? total + price * nights
+                              : total;
+                          }, 0).toFixed(2)} lei
+                        </Text>
+                      ) : null}
+                      {renderSubTaskDomainTextField('activities', 'Activitate în această locație', 'Detalii activitate', {
+                        multiline: true,
+                      })}
+                    </>
+                  ) : null}
+                  {selectedCategoryName === 'cumparaturi' ? (
+                    <View style={styles.field}>
+                      {renderSubTaskDomainTextField('location', 'Magazin / adresă', 'Locația cumpărăturilor')}
+                      <Text style={styles.label}>Produse pentru acest magazin</Text>
+                      {editingSubTaskShoppingItems.map((product, index) => (
+                        <View key={index} style={styles.shoppingItemEditor}>
+                          <TextInput
+                            style={styles.input}
+                            value={product.name}
+                            onChangeText={(value) => updateShoppingItem(index, 'name', value)}
+                            placeholder="Numele produsului"
+                            accessibilityLabel={`Produs ${index + 1}`}
+                          />
+                          <View style={styles.shoppingItemRow}>
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={product.quantity}
+                              onChangeText={(value) => updateShoppingItem(index, 'quantity', value)}
+                              placeholder="Cantitate (kg/buc.)"
+                              accessibilityLabel={`Cantitate produs ${index + 1}`}
+                            />
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={product.unitPrice}
+                              onChangeText={(value) => /^\d*(?:[.,]\d{0,2})?$/.test(value)
+                                && updateShoppingItem(index, 'unitPrice', value)}
+                              keyboardType="decimal-pad"
+                              placeholder="Preț / unitate (lei)"
+                              accessibilityLabel={`Preț pe unitate produs ${index + 1}`}
+                            />
+                            <TouchableOpacity
+                              style={styles.dateClearBtn}
+                              onPress={() => setEditingSubTaskShoppingItems((current) =>
+                                current.filter((_, itemIndex) => itemIndex !== index)
+                              )}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Șterge produsul ${index + 1}`}
+                            >
+                              <Text style={styles.dateClearText}>✕</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      ))}
+                      <TouchableOpacity
+                        style={styles.scopeChip}
+                        onPress={() => setEditingSubTaskShoppingItems((current) => [
+                          ...current,
+                          { name: '', quantity: '', unitPrice: '' },
+                        ])}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.scopeChipText}>＋ Adaugă produs</Text>
+                      </TouchableOpacity>
+                      {editingSubTaskShoppingItems.some((product) => {
+                        const amount = Number(product.quantity.match(/[\d]+(?:[.,]\d+)?/)?.[0]?.replace(',', '.'));
+                        const price = Number(product.unitPrice.replace(',', '.'));
+                        return product.name.trim()
+                          && Number.isFinite(amount)
+                          && amount > 0
+                          && Number.isFinite(price)
+                          && price >= 0;
+                      }) ? (
+                        <Text style={styles.helperText}>
+                          Total planificat: {editingSubTaskShoppingItems.reduce((total, product) => {
+                            const amount = Number(product.quantity.match(/[\d]+(?:[.,]\d+)?/)?.[0]?.replace(',', '.'));
+                            const price = Number(product.unitPrice.replace(',', '.'));
+                            return Number.isFinite(amount) && Number.isFinite(price)
+                              ? total + amount * price
+                              : total;
+                          }, 0).toFixed(2)} lei
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                  {selectedCategoryName === 'studiu' ? (
+                    <View style={styles.field}>
+                      <Text style={styles.label}>Cărți citite în acest subtask</Text>
+                      {editingStudyBooks.map((book, index) => (
+                        <View key={`study-book-${index}`} style={styles.shoppingItemEditor}>
+                          <TextInput
+                            style={styles.input}
+                            value={book.title}
+                            onChangeText={(value) => setEditingStudyBooks((current) =>
+                              current.map((item, itemIndex) => itemIndex === index ? { ...item, title: value } : item)
+                            )}
+                            placeholder="Titlul cărții"
+                          />
+                          <View style={styles.shoppingItemRow}>
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={book.pagesRead}
+                              onChangeText={(value) => /^\d*$/.test(value) && setEditingStudyBooks((current) =>
+                                current.map((item, itemIndex) => itemIndex === index ? { ...item, pagesRead: value } : item)
+                              )}
+                              placeholder="Pagini citite"
+                              keyboardType="number-pad"
+                            />
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={book.studyMinutes}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value) && setEditingStudyBooks((current) =>
+                                current.map((item, itemIndex) => itemIndex === index ? { ...item, studyMinutes: value } : item)
+                              )}
+                              placeholder="Minute"
+                              keyboardType="decimal-pad"
+                            />
+                          </View>
+                          <View style={styles.shoppingItemRow}>
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={book.totalPages}
+                              onChangeText={(value) => /^\d*$/.test(value) && setEditingStudyBooks((current) =>
+                                current.map((item, itemIndex) => itemIndex === index ? { ...item, totalPages: value } : item)
+                              )}
+                              placeholder="Total pagini"
+                              keyboardType="number-pad"
+                            />
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={book.price}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value) && setEditingStudyBooks((current) =>
+                                current.map((item, itemIndex) => itemIndex === index ? { ...item, price: value } : item)
+                              )}
+                              placeholder="Preț carte nouă (lei)"
+                              keyboardType="decimal-pad"
+                            />
+                          </View>
+                          <TouchableOpacity
+                            style={styles.scopeChip}
+                            onPress={() => setEditingStudyBooks((current) =>
+                              current.map((item, itemIndex) => itemIndex === index
+                                ? { ...item, isNewPurchase: !item.isNewPurchase }
+                                : item
+                              )
+                            )}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: book.isNewPurchase }}
+                          >
+                            <Text style={styles.scopeChipText}>
+                              {book.isNewPurchase ? '☑ Carte nouă / achiziție' : '□ Aceeași carte deja cumpărată'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      ))}
+                      <TouchableOpacity
+                        style={styles.scopeChip}
+                        onPress={() => setEditingStudyBooks((current) => [
+                          ...current,
+                          { title: '', totalPages: '', pagesRead: '', studyMinutes: '', price: '', isNewPurchase: true },
+                        ])}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.scopeChipText}>＋ Adaugă carte</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
+                  {selectedCategoryName === 'casa' ? (
+                    <>
+                      {renderSubTaskDomainTextField('location', 'Locație / adresă', 'Locul activității')}
+                      {renderSubTaskDomainTextField('mealName', 'Mâncare pregătită (opțional)', 'Numele preparatului')}
+                      {renderSubTaskDomainTextField('meetingWith', 'Persoană întâlnită (opțional)', 'Numele persoanei')}
+                    </>
+                  ) : null}
+                  {selectedCategoryName === 'sarbatori' ? (
+                    <>
+                      <Text style={styles.label}>Cadouri / produse cumpărate</Text>
+                      {editingGifts.map((gift, index) => (
+                        <View key={`gift-${index}`} style={styles.shoppingItemEditor}>
+                          <TextInput
+                            style={styles.input}
+                            value={gift.name}
+                            onChangeText={(value) => setEditingGifts((current) =>
+                              current.map((item, itemIndex) => itemIndex === index ? { ...item, name: value } : item)
+                            )}
+                            placeholder="Cadou / produs"
+                          />
+                          <TextInput
+                            style={styles.input}
+                            value={gift.store}
+                            onChangeText={(value) => setEditingGifts((current) =>
+                              current.map((item, itemIndex) => itemIndex === index ? { ...item, store: value } : item)
+                            )}
+                            placeholder="Magazin / locație"
+                          />
+                          <View style={styles.shoppingItemRow}>
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={gift.plannedPrice}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value) && setEditingGifts((current) =>
+                                current.map((item, itemIndex) => itemIndex === index ? { ...item, plannedPrice: value } : item)
+                              )}
+                              placeholder="Preț planificat (lei)"
+                              keyboardType="decimal-pad"
+                            />
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={gift.actualPrice}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value) && setEditingGifts((current) =>
+                                current.map((item, itemIndex) => itemIndex === index ? { ...item, actualPrice: value } : item)
+                              )}
+                              placeholder="Preț efectiv (lei)"
+                              keyboardType="decimal-pad"
+                            />
+                          </View>
+                        </View>
+                      ))}
+                      <TouchableOpacity
+                        style={styles.scopeChip}
+                        onPress={() => setEditingGifts((current) => [
+                          ...current,
+                          { name: '', store: '', plannedPrice: '', actualPrice: '' },
+                        ])}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.scopeChipText}>＋ Adaugă cadou / produs</Text>
+                      </TouchableOpacity>
+                      {editingGifts.length ? (
+                        <Text style={styles.helperText}>
+                          Preț planificat total: {editingGifts.reduce((total, gift) => {
+                            const price = Number(String(gift.plannedPrice).replace(',', '.'));
+                            return Number.isFinite(price) ? total + price : total;
+                          }, 0).toFixed(2)} lei
+                          {' · '}Preț efectiv total: {editingGifts.reduce((total, gift) => {
+                            const price = Number(String(gift.actualPrice).replace(',', '.'));
+                            return Number.isFinite(price) ? total + price : total;
+                          }, 0).toFixed(2)} lei
+                        </Text>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {selectedCategoryName === 'sanatate' && !isEditingMedication ? (
+                    <>
+                      <Text style={styles.label}>Exerciții incluse în acest subtask</Text>
+                      <Text style={styles.helperText}>
+                        Adaugă câte un rând pentru fiecare exercițiu. Timpul fiecărui rând include seriile și pauzele.
+                      </Text>
+                      {editingHealthExercises.map((exercise, index) => (
+                        <View key={exercise.id} style={styles.shoppingItemEditor}>
+                          <TextInput
+                            style={styles.input}
+                            value={exercise.name}
+                            onChangeText={(value) => updateHealthExercise(exercise.id, 'name', value)}
+                            placeholder={`Numele exercițiului ${index + 1} (ex. flotări)`}
+                            accessibilityLabel={`Numele exercițiului ${index + 1}`}
+                          />
+                          <View style={styles.shoppingItemRow}>
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={exercise.repsPerRound}
+                              onChangeText={(value) => /^\d*$/.test(value)
+                                && updateHealthExercise(exercise.id, 'repsPerRound', value)}
+                              keyboardType="number-pad"
+                              placeholder="Repetări/serie"
+                              accessibilityLabel={`Repetări pe serie, exercițiul ${index + 1}`}
+                            />
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={exercise.rounds}
+                              onChangeText={(value) => /^\d*$/.test(value)
+                                && updateHealthExercise(exercise.id, 'rounds', value)}
+                              keyboardType="number-pad"
+                              placeholder="Număr serii"
+                              accessibilityLabel={`Număr de serii, exercițiul ${index + 1}`}
+                            />
+                          </View>
+                          <View style={styles.shoppingItemRow}>
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={exercise.secondsPerRound}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value)
+                                && updateHealthExercise(exercise.id, 'secondsPerRound', value)}
+                              keyboardType="decimal-pad"
+                              placeholder="Secunde/serie"
+                              accessibilityLabel={`Secunde pe serie, exercițiul ${index + 1}`}
+                            />
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={exercise.pauseSeconds}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value)
+                                && updateHealthExercise(exercise.id, 'pauseSeconds', value)}
+                              keyboardType="decimal-pad"
+                              placeholder="Pauză între serii (sec.)"
+                              accessibilityLabel={`Pauză între serii, exercițiul ${index + 1}`}
+                            />
+                            <TouchableOpacity
+                              style={styles.dateClearBtn}
+                              onPress={() => setEditingHealthExercises((current) =>
+                                current.filter((entry) => entry.id !== exercise.id)
+                              )}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Șterge exercițiul ${index + 1}`}
+                            >
+                              <Text style={styles.dateClearText}>✕</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      ))}
+                      <TouchableOpacity
+                        style={styles.scopeChip}
+                        onPress={() => setEditingHealthExercises((current) => [
+                          ...current,
+                          {
+                            id: generateId(),
+                            name: '',
+                            repsPerRound: '',
+                            rounds: '',
+                            secondsPerRound: '',
+                            pauseSeconds: '',
+                          },
+                        ])}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.scopeChipText}>＋ Adaugă exercițiu</Text>
+                      </TouchableOpacity>
+                      {healthExercisePlan.durationSeconds > 0 ? (
+                        <Text style={styles.helperText}>
+                          Total planificat: {healthExercisePlan.repetitions} repetări · {Math.ceil(healthExercisePlan.durationSeconds)} secunde, inclusiv pauzele.
+                        </Text>
+                      ) : null}
+                    </>
+                  ) : !isEditingMedication && subTaskPlanFields.length > 0 ? (
+                    <>
+                      <Text style={styles.label}>Plan pentru categoria „{categoryOptions.find((item) => item.id === categoryId)?.name || 'fără categorie'}” (opțional)</Text>
+                      <View style={styles.domainGrid}>
+                        {subTaskPlanFields.map((field) => (
+                          <View key={field.key} style={styles.subTaskMetricField}>
+                            <Text style={styles.subTaskMetricLabel}>
+                              {field.label}{field.unit ? ` (${field.unit})` : ''}
+                            </Text>
+                            <TextInput
+                              style={styles.input}
+                              value={editingSubTaskMetricValues[field.key] || ''}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value)
+                                && setEditingSubTaskMetricValues((current) => ({ ...current, [field.key]: value }))}
+                              keyboardType="decimal-pad"
+                              placeholder="Opțional"
+                              accessibilityLabel={field.label}
+                            />
+                          </View>
+                        ))}
+                      </View>
+                    </>
+                  ) : null}
+                  {selectedCategoryName !== 'sanatate' && getPlannedDurationMinutes(editingSubTaskMetricValues) != null ? (
+                    <Text style={styles.helperText}>
+                      Durată planificată: {getPlannedDurationMinutes(editingSubTaskMetricValues).toFixed(1)} minute.
+                    </Text>
+                  ) : null}
+                  {!isEditingMedication ? (
+                    <>
+                      <Text style={styles.helperText}>
+                        Alege ce măsurătoare vei compara la finalizarea subtaskului.
+                      </Text>
+                      <View style={styles.categoryRow}>
+                        {[
+                          ['none', 'Fără măsurătoare'],
+                          ['weightKg', 'Greutate (kg)'],
+                        ].map(([value, label]) => {
+                          const selected = editingTrackingMetric === value;
+                          return (
+                            <TouchableOpacity
+                              key={value}
+                              style={[styles.scopeChip, selected && styles.scopeChipActive]}
+                              onPress={() => setEditingTrackingMetric(value)}
+                              accessibilityRole="radio"
+                              accessibilityState={{ checked: selected }}
+                            >
+                              <Text style={[styles.scopeChipText, selected && styles.scopeChipTextActive]}>
+                                {label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                      {editingTrackingMetric === 'weightKg' ? (
+                        <>
+                          <Text style={styles.label}>Greutate de referință (kg)</Text>
+                          <TextInput
+                            style={styles.input}
+                            value={editingBaselineWeight}
+                            onChangeText={setEditingBaselineWeight}
+                            placeholder="Greutatea la începutul activității"
+                            keyboardType="decimal-pad"
+                            accessibilityLabel="Greutatea de referință în kilograme"
+                          />
+                          <Text style={styles.helperText}>
+                            La finalizare vei introduce greutatea actuală, iar progresul va arăta diferența față de această valoare.
+                          </Text>
+                        </>
+                      ) : null}
+                      {editingTrackingMetric === 'weightKg' ? (
+                        <Text style={styles.helperText}>
+                          Folosește aceeași unitate (kg) pentru măsurarea de început și cea de la final.
+                        </Text>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {isEditingMedication ? (
+                    <View style={styles.medicationEditor}>
+                      <Text style={styles.label}>Medicamente pentru acest subtask</Text>
+                      <Text style={styles.helperText}>
+                        Adaugă fiecare medicament separat. Introdu perioada și orele exact conform indicațiilor medicului sau farmacistului.
+                      </Text>
+                      {editingMedications.map((medication, index) => (
+                        <View key={medication.id} style={styles.shoppingItemEditor}>
+                          <View style={styles.subTaskActions}>
+                            <Text style={styles.subTaskMetricLabel}>Medicamentul {index + 1}</Text>
+                            <TouchableOpacity
+                              style={styles.dateClearBtn}
+                              onPress={() => setEditingMedications((current) =>
+                                current.filter((entry) => entry.id !== medication.id)
+                              )}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Șterge medicamentul ${index + 1}`}
+                            >
+                              <Text style={styles.dateClearText}>✕</Text>
+                            </TouchableOpacity>
+                          </View>
+                          <TextInput
+                            style={styles.input}
+                            value={medication.name}
+                            onChangeText={(value) => updateMedication(medication.id, 'name', value)}
+                            placeholder="Numele medicamentului"
+                            accessibilityLabel={`Numele medicamentului ${index + 1}`}
+                          />
+                          <View style={styles.shoppingItemRow}>
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={medication.doseAmount}
+                              onChangeText={(value) => /^\d*(?:[.,]\d*)?$/.test(value)
+                                && updateMedication(medication.id, 'doseAmount', value)}
+                              keyboardType="decimal-pad"
+                              placeholder="Cantitate (ex. 1)"
+                              accessibilityLabel={`Cantitate medicament ${index + 1}`}
+                            />
+                            <TextInput
+                              style={[styles.input, styles.shoppingItemInput]}
+                              value={medication.doseUnit}
+                              onChangeText={(value) => updateMedication(medication.id, 'doseUnit', value)}
+                              placeholder="Unitate (pastilă, ml)"
+                              accessibilityLabel={`Unitate medicament ${index + 1}`}
+                            />
+                          </View>
+                          <TextInput
+                            style={[styles.input, styles.recurrenceInput]}
+                            value={medication.timesPerDay}
+                            onChangeText={(value) => setMedicationTimesPerDay(medication, value)}
+                            keyboardType="number-pad"
+                            placeholder="Administrări pe zi (1–12)"
+                            accessibilityLabel={`Administrări pe zi pentru medicamentul ${index + 1}`}
+                          />
+                          {medication.times.map((time, timeIndex) => (
+                            <View key={`${medication.id}-time-${timeIndex}`} style={styles.field}>
+                              <Text style={styles.helperText}>Ora administrării {timeIndex + 1}</Text>
+                              {Platform.OS === 'web' ? (
+                                <input
+                                  type="time"
+                                  value={time}
+                                  onChange={(event) => updateMedicationTime(
+                                    medication.id,
+                                    timeIndex,
+                                    event.target.value,
+                                  )}
+                                  aria-label={`Ora ${timeIndex + 1} pentru medicamentul ${index + 1}`}
+                                  style={{
+                                    width: '100%',
+                                    border: '1px solid #D0D8F0',
+                                    borderRadius: 12,
+                                    padding: 12,
+                                    fontSize: 15,
+                                    color: '#2C3E6B',
+                                    backgroundColor: '#fff',
+                                  }}
+                                />
+                              ) : (
+                                <TextInput
+                                  style={styles.input}
+                                  value={time}
+                                  onChangeText={(value) => updateMedicationTime(
+                                    medication.id,
+                                    timeIndex,
+                                    value,
+                                  )}
+                                  placeholder="HH:MM"
+                                  accessibilityLabel={`Ora ${timeIndex + 1} pentru medicamentul ${index + 1}`}
+                                />
+                              )}
+                            </View>
+                          ))}
+                          <Text style={styles.helperText}>Perioada de administrare</Text>
+                          <View style={styles.shoppingItemRow}>
+                            {['startDate', 'endDate'].map((key) => (
+                              Platform.OS === 'web' ? (
+                                <input
+                                  key={`${medication.id}-${key}`}
+                                  type="date"
+                                  value={medication[key]}
+                                  onChange={(event) => updateMedication(
+                                    medication.id,
+                                    key,
+                                    event.target.value,
+                                  )}
+                                  aria-label={key === 'startDate'
+                                    ? `Data de început pentru medicamentul ${index + 1}`
+                                    : `Data de sfârșit pentru medicamentul ${index + 1}`}
+                                  style={{
+                                    flex: 1,
+                                    minWidth: 130,
+                                    border: '1px solid #D0D8F0',
+                                    borderRadius: 12,
+                                    padding: 12,
+                                    fontSize: 14,
+                                    color: '#2C3E6B',
+                                    backgroundColor: '#fff',
+                                  }}
+                                />
+                              ) : (
+                                <TextInput
+                                  key={`${medication.id}-${key}`}
+                                  style={[styles.input, styles.shoppingItemInput]}
+                                  value={medication[key]}
+                                  onChangeText={(value) => updateMedication(medication.id, key, value)}
+                                  placeholder={key === 'startDate' ? 'Început (AAAA-LL-ZZ)' : 'Sfârșit (AAAA-LL-ZZ)'}
+                                  accessibilityLabel={key === 'startDate'
+                                    ? `Data de început pentru medicamentul ${index + 1}`
+                                    : `Data de sfârșit pentru medicamentul ${index + 1}`}
+                                />
+                              )
+                            ))}
+                          </View>
+                        </View>
+                      ))}
+                      <TouchableOpacity
+                        style={styles.scopeChip}
+                        onPress={() => setEditingMedications((current) => [
+                          ...current,
+                          {
+                            id: generateId(),
+                            name: '',
+                            doseAmount: '',
+                            doseUnit: '',
+                            timesPerDay: '1',
+                            times: [''],
+                            startDate: '',
+                            endDate: '',
+                          },
+                        ])}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.scopeChipText}>＋ Adaugă medicament</Text>
+                      </TouchableOpacity>
+                      <Text style={styles.helperText}>
+                        Fiecare medicament primește reminder la orele introduse. Se programează maximum 60 de alerte pentru task; lista se reîmprospătează când redeschizi aplicația.
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View style={styles.subTaskActions}>
+                    <TouchableOpacity style={styles.scopeChipActive} onPress={saveSubTaskEdit}>
+                      <Text style={styles.scopeChipTextActive}>Salvează</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.scopeChip} onPress={() => setEditingSubTaskId(null)}>
+                      <Text style={styles.scopeChipText}>Anulează</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : (
+                <View style={[styles.subTaskItem, item.completed && styles.subTaskCompleted]}>
+                  <TouchableOpacity onPress={() => toggleSubTask(item.id)} accessibilityRole="checkbox" accessibilityState={{ checked: item.completed }}>
+                    <Text style={styles.subTaskText}>
+                      {item.completed ? '✓ ' : '○ '}{item.title}
+                    </Text>
+                    {item.startsAt && item.endsAt ? (
+                      <Text style={styles.helperText}>
+                        {new Date(item.startsAt).toLocaleString('ro-RO')} – {new Date(item.endsAt).toLocaleString('ro-RO')}
+                      </Text>
+                    ) : null}
+                    {selectedCategoryName === 'sanatate' && item.kind === 'medication' && item.medication ? (
+                      <View>
+                        {normalizeMedicationPlans(item.medication).map((medication) => (
+                          <Text key={medication.id} style={styles.helperText}>
+                            💊 {medication.name} · {formatMedicationDose(medication)} · {medication.times.join(', ')} · {medication.startDate} – {medication.endDate}
+                          </Text>
+                        ))}
+                      </View>
+                    ) : null}
+                    {item.trackingMetrics?.weightKg ? (
+                      <Text style={styles.helperText}>
+                        Greutate inițială: {item.metricValues?.body_weight_kg ?? '—'} kg
+                      </Text>
+                    ) : null}
+                  </TouchableOpacity>
+                  <View style={styles.subTaskActions}>
+                    <TouchableOpacity style={styles.scopeChip} onPress={() => openSubTaskEditor(item)}>
+                      <Text style={styles.scopeChipText}>✎ Modifică</Text>
+                    </TouchableOpacity>
+                    {item.recurrence && item.recurrence !== 'none' ? (
+                      <TouchableOpacity style={styles.scopeChip} onPress={() => repeatSubTask(item)}>
+                        <Text style={styles.scopeChipText}>↻ Adaugă următoarea</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {item.kind !== 'medication' || selectedCategoryName !== 'sanatate' ? (
+                      <TouchableOpacity style={styles.scopeChip} onPress={() => deleteSubTask(item.id)}>
+                        <Text style={styles.scopeChipText}>🗑 Șterge</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                </View>
+              )}
+            </View>
+          ))}
+        </View>
+
+        {!isEdit ? (
+          <View style={styles.field}>
+            <Text style={styles.label}>Unde salvez taskul?</Text>
+            <View style={styles.scopeOptionsRow}>
+              {[
+                { key: 'personal', label: 'Doar pentru mine', disabled: false },
+                { key: 'recipients', label: 'Cui trimitem?', disabled: false },
+              ].map((option) => (
+                <TouchableOpacity
+                  key={option.key}
+                  style={[
+                    styles.scopeChip,
+                    taskScope === option.key && styles.scopeChipActive,
+                    option.disabled && styles.scopeChipDisabled,
+                  ]}
+                  onPress={() => changeTaskScope(option.key)}
+                  disabled={option.disabled}
+                  accessibilityRole="radio"
+                  accessibilityState={{
+                    checked: taskScope === option.key,
+                    disabled: option.disabled,
+                  }}
+                >
+                  <Text style={[
+                    styles.scopeChipText,
+                    taskScope === option.key && styles.scopeChipTextActive,
+                    option.disabled && styles.scopeChipTextDisabled,
+                  ]}>
+                    {option.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {taskScope === 'recipients' ? (
+              <>
+                <Text style={[styles.label, styles.departmentLabel]}>
+                  Selectează utilizatorii care primesc taskul
+                </Text>
+                <View style={styles.scopeOptionsRow}>
+                  {DEMO_TEST_ACCOUNTS.filter((account) => account.id !== user?.id).map((account) => (
+                    <TouchableOpacity
+                      key={account.id}
+                      style={[
+                        styles.scopeChip,
+                        selectedRecipientIds.includes(account.id) && styles.scopeChipActive,
+                      ]}
+                      onPress={() => setSelectedRecipientIds((current) =>
+                        current.includes(account.id)
+                          ? current.filter((id) => id !== account.id)
+                          : [...current, account.id]
+                      )}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: selectedRecipientIds.includes(account.id) }}
+                    >
+                      <Text style={[
+                        styles.scopeChipText,
+                        selectedRecipientIds.includes(account.id) && styles.scopeChipTextActive,
+                      ]}>
+                        {account.name} ({account.username})
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <Text style={styles.helperText}>
+                  Lista se actualizează automat din conturile demo existente. Copia taskului rămâne vizibilă în Mesaje și poate fi confirmată finalizată/nefinalizată.
+                </Text>
+                {!selectedRecipientIds.length ? (
+                  <Text style={styles.errorText}>Selectează cel puțin un utilizator.</Text>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+        ) : null}
+
+        <View style={styles.field}>
+          <Text style={styles.label}>Poze și fișiere atașate</Text>
+          <View style={styles.categoryRow}>
+            <TouchableOpacity style={styles.scopeChip} onPress={pickPhoto} accessibilityRole="button">
+              <Text style={styles.scopeChipText}>📷 Adaugă poze</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.scopeChip} onPress={pickDocument} accessibilityRole="button">
+              <Text style={styles.scopeChipText}>📎 Adaugă fișiere</Text>
+            </TouchableOpacity>
+          </View>
+          {attachments.map((attachment) => (
+            <View key={attachment.id} style={styles.subTaskItem}>
+              <Text style={styles.subTaskText}>
+                {attachment.type === 'image' ? '🖼️' : '📄'} {attachment.name}
+              </Text>
+            </View>
+          ))}
+        </View>
 
         {/* Buton salvare */}
         {saveError ? <Text style={styles.saveError}>{saveError}</Text> : null}
@@ -496,6 +2749,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   priorityRow: { flexDirection: "row", gap: 10 },
+  scopeOptionsRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingVertical: 4 },
   priorityChip: {
     flex: 1,
     flexDirection: "row",
@@ -510,7 +2764,71 @@ const styles = StyleSheet.create({
   },
   priorityIcon: { fontSize: 14 },
   priorityLabel: { fontSize: 13, fontWeight: "600", color: "#5A6A9A" },
-  categoryRow: { flexDirection: "row", gap: 8, paddingVertical: 4 },
+  categoryRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingVertical: 4 },
+  scopeChip: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: "#D0D8F0",
+    backgroundColor: "#fff",
+  },
+  scopeChipDisabled: { opacity: 0.45 },
+  scopeChipTextDisabled: { color: "#9BA8C0" },
+  scopeChipActive: { backgroundColor: "#4A6CF7", borderColor: "#4A6CF7" },
+  scopeChipText: { fontSize: 13, fontWeight: "700", color: "#5A6A9A" },
+  scopeChipTextActive: { color: "#fff" },
+  departmentLabel: { marginTop: 16 },
+  recurrenceInput: { marginTop: 10 },
+  recurrenceControl: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: "#F8FAFF",
+    borderWidth: 1,
+    borderColor: "#E3E9F8",
+  },
+  recurrenceControlLabel: { color: "#5A6A9A", fontSize: 13, fontWeight: "700" },
+  stepperRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 18, marginTop: 8 },
+  stepperButton: {
+    width: 40,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: "#D0D8F0",
+    backgroundColor: "#fff",
+  },
+  stepperButtonText: { color: "#4A6CF7", fontSize: 22, fontWeight: "700" },
+  stepperValue: { minWidth: 70, textAlign: "center", color: "#2C3E6B", fontSize: 16, fontWeight: "700" },
+  helperText: { color: "#7B8AB8", fontSize: 12, marginTop: 6, lineHeight: 17 },
+  subTaskRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  subTaskInput: { flex: 1 },
+  subTaskItem: {
+    backgroundColor: "#fff",
+    borderWidth: 1,
+    borderColor: "#D0D8F0",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 8,
+  },
+  subTaskDateGroup: { flexGrow: 1, minWidth: 150 },
+  medicationEditor: { backgroundColor: "#F0F4FF", borderRadius: 10, padding: 10, marginTop: 10 },
+  subTaskRepeatRow: { paddingVertical: 8, paddingHorizontal: 2 },
+  subTaskCompleted: { backgroundColor: "#E8F8EF", borderColor: "#A8DDBC" },
+  subTaskText: { color: "#465A86", fontSize: 13, fontWeight: "600" },
+  subTaskActions: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 },
+  domainGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 },
+  domainInput: { flexGrow: 1, minWidth: 150 },
+  subTaskMetricField: { flexGrow: 1, flexBasis: "45%", minWidth: 140 },
+  subTaskMetricLabel: { color: "#5A6A9A", fontSize: 12, fontWeight: "600", marginBottom: 5 },
+  shoppingItemEditor: { gap: 8, marginBottom: 10 },
+  shoppingItemRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  shoppingItemInput: { flex: 1, minWidth: 100 },
   categoryChip: {
     flexDirection: "row",
     alignItems: "center",
@@ -528,6 +2846,11 @@ const styles = StyleSheet.create({
   categoryTextActive: { color: "#fff" },
   // Date picker styles
   dateRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  dateTimeControls: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -607,6 +2930,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#4A6CF7",
     borderColor: "#4A6CF7",
   },
+  reminderTimeChipDisabled: { opacity: 0.4 },
   reminderTimeText: {
     fontSize: 13,
     color: "#5A6A9A",

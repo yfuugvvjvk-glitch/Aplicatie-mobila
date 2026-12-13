@@ -201,15 +201,17 @@
     <script>
       (() => {
         const defaults = {
-          version: 1,
+          version: 2,
           screen: "task-form",
           fields: [
             { id: "title", label: "Titlu", visible: true, order: 1, required: true },
             { id: "description", label: "Descriere", visible: true, order: 2, required: false },
             { id: "priority", label: "Prioritate", visible: true, order: 3, required: false },
             { id: "category", label: "Categorie", visible: true, order: 4, required: false },
-            { id: "dueDate", label: "Data scadentă (opțional)", visible: true, order: 5, required: false },
-            { id: "reminder", label: "Activează reminder", visible: true, order: 6, required: false }
+            { id: "startsAt", label: "Început activitate", visible: true, order: 5, required: false },
+            { id: "endsAt", label: "Sfârșit activitate", visible: true, order: 6, required: false },
+            { id: "dueDate", label: "Termen-limită (opțional)", visible: true, order: 7, required: false },
+            { id: "reminder", label: "Reminder activitate", visible: true, order: 8, required: false }
           ]
         };
         const knownIds = new Set(defaults.fields.map((field) => field.id));
@@ -218,16 +220,20 @@
           description: "Descriere",
           priority: "Prioritate",
           category: "Categorie",
-          dueDate: "Data scadentă",
-          reminder: "Reminder"
+          startsAt: "Început activitate",
+          endsAt: "Sfârșit activitate",
+          dueDate: "Termen-limită",
+          reminder: "Reminder activitate"
         };
         const controls = {
           title: "Răspuns scurt",
           description: "Descrierea sarcinii",
           priority: "Scăzută  ·  Medie  ·  Ridicată",
           category: "Alege o categorie",
-          dueDate: "Alege o dată",
-          reminder: "○ Activare reminder"
+          startsAt: "Alege data și ora de început",
+          endsAt: "Alege data și ora de sfârșit",
+          dueDate: "Alege termenul-limită",
+          reminder: "○ Reminder la început sau sfârșit"
         };
         let schema = structuredClone(defaults);
         let draggedId = null;

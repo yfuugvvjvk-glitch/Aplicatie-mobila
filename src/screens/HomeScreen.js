@@ -1,11 +1,12 @@
 /**
  * Ecranul principal — dashboard cu statistici, filtre, sortare și drag-and-drop
  */
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
   FlatList,
+  ScrollView,
   TouchableOpacity,
   StyleSheet,
   TextInput,
@@ -79,7 +80,7 @@ function sortTasks(tasks, sortKey) {
 }
 
 export default function HomeScreen({ navigation }) {
-  const { user, getFilteredTasks, getStats, filter, setFilter, categories, refreshData, updateTask } = useTask();
+  const { user, getFilteredTasks, getStats, filter, setFilter, categories, refreshData } = useTask();
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [sortKey, setSortKey] = useState('default');
@@ -127,9 +128,7 @@ export default function HomeScreen({ navigation }) {
   };
   const handleDragEnd = () => setDragId(null);
 
-  const currentSortLabel = SORT_OPTIONS.find((o) => o.key === sortKey)?.label || 'Sortare';
-
-  const ListHeader = () => (
+  const renderListHeader = () => (
     <>
       {/* Salut utilizator */}
       <View style={styles.greeting}>
@@ -230,7 +229,9 @@ export default function HomeScreen({ navigation }) {
             {search ? 'Niciun rezultat' : filter === 'completed' ? 'Nicio sarcină finalizată' : 'Nicio sarcină activă'}
           </Text>
           <Text style={styles.emptyText}>
-            {search ? 'Încearcă un alt termen' : 'Apasă + pentru a adăuga o sarcină nouă'}
+            {search
+              ? 'Încearcă un alt termen'
+              : 'Apasă + pentru a adăuga o sarcină nouă'}
           </Text>
         </View>
       )}
@@ -248,7 +249,7 @@ export default function HomeScreen({ navigation }) {
           contentContainerStyle={styles.list}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         >
-          <ListHeader />
+          {renderListHeader()}
           {sortedTasks.map((item) => (
             <div
               key={item.id}
@@ -278,22 +279,21 @@ export default function HomeScreen({ navigation }) {
               onPress={() => navigation.navigate('TaskDetail', { taskId: item.id })}
             />
           )}
-          ListHeaderComponent={ListHeader}
+          ListHeaderComponent={renderListHeader()}
           contentContainerStyle={styles.list}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#4A6CF7" />}
           showsVerticalScrollIndicator={false}
         />
       )}
 
-      {/* FAB */}
       <TouchableOpacity
-        style={styles.fab}
-        onPress={() => navigation.navigate('AddTask')}
-        accessibilityRole="button"
-        accessibilityLabel="Adaugă task nou"
-      >
-        <Text style={styles.fabText}>+</Text>
-      </TouchableOpacity>
+          style={styles.fab}
+          onPress={() => navigation.navigate('AddTask')}
+          accessibilityRole="button"
+          accessibilityLabel="Adaugă task nou"
+        >
+          <Text style={styles.fabText}>+</Text>
+        </TouchableOpacity>
 
       {/* Modal sortare */}
       <Modal
