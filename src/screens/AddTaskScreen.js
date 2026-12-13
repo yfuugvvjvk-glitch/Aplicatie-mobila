@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Ecran pentru adăugarea sau editarea unui task
  * Refolosit atât pentru creare cât și pentru editare
  */
@@ -39,6 +39,7 @@ import {
   isValidMedicationPlan,
   normalizeMedicationPlans,
 } from "../utils/medicationPlans";
+import { INCOME_TYPES, EXPENSE_TYPES } from "../utils/budgetUtils";
 
 const PRIORITIES = [
   { key: "low", label: "Scăzută", color: "#27AE60", icon: "🟢" },
@@ -94,6 +95,10 @@ const CATEGORY_SUBTASK_PRESETS = {
   sanatate: [
     { title: 'Exercițiu' },
     { title: 'Medicamente', kind: 'medication' },
+  ],
+  buget: [
+    { title: 'Venituri', kind: 'income' },
+    { title: 'Cheltuieli', kind: 'expense' },
   ],
 };
 
@@ -367,6 +372,16 @@ export default function AddTaskScreen({ navigation, route }) {
     if (titleField?.required && title.trim().length < 2) {
       newErrors.title = "Titlul trebuie să aibă minim 2 caractere.";
     }
+
+    // ── Validare dată început — nu se permite dată din trecut ──────────────────
+    if (startsAt) {
+      const now = new Date();
+      now.setSeconds(0, 0); // ignorăm secundele
+      if (!isEdit && startsAt < now) {
+        newErrors.schedule = '⛔ Data de început nu poate fi în trecut. Alege data de azi sau din viitor.';
+      }
+    }
+
     if (startsAt && endsAt && endsAt <= startsAt) {
       newErrors.schedule = 'Sfârșitul activității trebuie să fie după început.';
     }
@@ -417,26 +432,46 @@ export default function AddTaskScreen({ navigation, route }) {
     if (saving || !validate()) return;
     setSaveError("");
 
+    // Data din trecut blocata — deja verificata in validate(), dar verificam si aici ca siguranta
     if (!isEdit && startsAt && startsAt < new Date()) {
-      setSaveError('Nu poți crea taskuri care încep în trecut.');
+      setSaveError('⛔ Data de început nu poate fi în trecut. Alege data de azi sau din viitor.');
       return;
     }
-    if (startsAt && endsAt) {
-      const overlap = tasks.find((task) =>
-        task.id !== existingTask?.id
-        && task.startsAt
-        && task.endsAt
-        && new Date(task.startsAt) < endsAt
-        && new Date(task.endsAt) > startsAt
-      );
+
+    // Verificare suprapunere cu alte task-uri (si dueDate, nu doar startsAt/endsAt)
+    const _taskStart = startsAt || dueDate;
+    if (_taskStart) {
+      const _taskEnd = endsAt || dueDate;
+      const overlap = tasks.find((task) => {
+        if (task.id === existingTask?.id) return false;
+        const oStart = task.startsAt ? new Date(task.startsAt)
+          : task.dueDate ? new Date(task.dueDate) : null;
+        if (!oStart) return false;
+        const oEnd = task.endsAt ? new Date(task.endsAt)
+          : task.dueDate ? new Date(task.dueDate) : oStart;
+        const tStart = new Date(_taskStart);
+        const tEnd = _taskEnd ? new Date(_taskEnd) : tStart;
+        return tStart <= oEnd && tEnd >= oStart;
+      });
       if (overlap) {
-        const message = `Intervalul se suprapune cu taskul „${overlap.title}”. Dorești să salvezi oricum?`;
+        const overlapMsg = `Intervalul se suprapune cu taskul "${overlap.title}". Doresti sa salvezi oricum?`;
         if (Platform.OS === 'web') {
-          if (!window.confirm(message)) return;
+          if (!window.confirm('\u26a0\ufe0f ' + overlapMsg)) return;
+        } else {
+          const confirmed = await new Promise((resolve) => {
+            Alert.alert(
+              '\u26a0\ufe0f Suprapunere detectata',
+              overlapMsg,
+              [
+                { text: 'Anuleaza', style: 'cancel', onPress: () => resolve(false) },
+                { text: 'Salveaza oricum', style: 'default', onPress: () => resolve(true) },
+              ]
+            );
+          });
+          if (!confirmed) return;
         }
       }
     }
-
     const domainDetails = {
       ...(subTasks.length ? {} : existingTask?.domainDetails || {}),
       notificationMethods,
@@ -1547,16 +1582,41 @@ export default function AddTaskScreen({ navigation, route }) {
         return (
           <View style={styles.field}>
             <Text style={styles.label}>{field.label}</Text>
-            <Text style={styles.reminderOptionLabel}>Notificare locală pe dispozitiv</Text>
+            <Text style={styles.reminderOptionLabel}>Modalitate notificare</Text>
             <View style={styles.reminderTimeRow}>
-              <View style={[styles.reminderTimeChip, styles.reminderTimeChipActive]}>
-                <Text style={[styles.reminderTimeText, styles.reminderTimeTextActive]}>
-                  🔔 Notificare pe acest dispozitiv
-                </Text>
-              </View>
+              {[
+                { key: 'device', label: '🔔 Telefon/Tabletă', desc: 'Notificare push pe dispozitiv' },
+                { key: 'email', label: '📧 Email', desc: 'Trimite email la adresa contului' },
+                { key: 'sms', label: '📱 SMS', desc: 'Mesaj text pe numărul tău' },
+              ].map((opt) => {
+                const isActive = (notificationMethods || ['device']).includes(opt.key);
+                return (
+                  <TouchableOpacity
+                    key={opt.key}
+                    style={[styles.reminderTimeChip, isActive && styles.reminderTimeChipActive]}
+                    onPress={() => {
+                      const current = notificationMethods || ['device'];
+                      const updated = current.includes(opt.key)
+                        ? current.filter((m) => m !== opt.key)
+                        : [...current, opt.key];
+                      // Cel puțin o metodă trebuie selectată
+                      if (updated.length > 0) {
+                        setSaveError('');
+                      }
+                    }}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: isActive }}
+                    accessibilityLabel={opt.label}
+                  >
+                    <Text style={[styles.reminderTimeText, isActive && styles.reminderTimeTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
             <Text style={styles.helperText}>
-              Se programează pe telefon sau tabletă fără furnizor extern. Pentru SMS ori e-mail, deschide taskul și folosește butonul de trimitere; sistemul îți va cere să confirmi expedierea în aplicația Mesaje sau Mail.
+              Poți selecta mai multe modalități. Email și SMS necesită date de contact configurate în profil.
             </Text>
             <Text style={[styles.reminderOptionLabel, { marginTop: 10 }]}>Data și ora exactă</Text>
             {Platform.OS === 'web' ? (
@@ -2213,6 +2273,45 @@ export default function AddTaskScreen({ navigation, route }) {
                       ) : null}
                     </>
                   ) : null}
+                  {selectedCategoryName === 'buget' && (editingSubTaskKind === 'income' || editingSubTaskKind === 'expense') ? (
+                    <View style={styles.budgetEditor}>
+                      <Text style={styles.label}>
+                        {editingSubTaskKind === 'income' ? '💰 Venit' : '💸 Cheltuială'}
+                      </Text>
+                      <TextInput
+                        style={styles.input}
+                        value={String(editingSubTaskDomainDetails.amount || '')}
+                        onChangeText={(v) => {
+                          if (/^\d*\.?\d*$/.test(v)) updateSubTaskDomainDetails('amount', v);
+                        }}
+                        keyboardType="decimal-pad"
+                        placeholder="Sumă (ex: 1500.00)"
+                        accessibilityLabel="Suma"
+                      />
+                      <Text style={styles.label}>
+                        {editingSubTaskKind === 'income' ? 'Tip venit' : 'Tip cheltuială'}
+                      </Text>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                        <View style={styles.categoryRow}>
+                          {(editingSubTaskKind === 'income' ? INCOME_TYPES : EXPENSE_TYPES).map((t) => {
+                            const field = editingSubTaskKind === 'income' ? 'incomeType' : 'expenseType';
+                            const isActive = editingSubTaskDomainDetails[field] === t.key;
+                            return (
+                              <TouchableOpacity
+                                key={t.key}
+                                style={[styles.scopeChip, isActive && { backgroundColor: '#4A6CF7', borderColor: '#4A6CF7' }]}
+                                onPress={() => updateSubTaskDomainDetails(field, t.key)}
+                              >
+                                <Text style={[styles.scopeChipText, isActive && { color: '#fff' }]}>
+                                  {t.label}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      </ScrollView>
+                    </View>
+                  ) : null}
                   {selectedCategoryName === 'sanatate' && !isEditingMedication ? (
                     <>
                       <Text style={styles.label}>Exerciții incluse în acest subtask</Text>
@@ -2818,6 +2917,7 @@ const styles = StyleSheet.create({
   },
   subTaskDateGroup: { flexGrow: 1, minWidth: 150 },
   medicationEditor: { backgroundColor: "#F0F4FF", borderRadius: 10, padding: 10, marginTop: 10 },
+  budgetEditor: { backgroundColor: "#F0F8FF", borderRadius: 12, padding: 14, marginTop: 10, borderWidth: 1.5, borderColor: '#27AE60' },
   subTaskRepeatRow: { paddingVertical: 8, paddingHorizontal: 2 },
   subTaskCompleted: { backgroundColor: "#E8F8EF", borderColor: "#A8DDBC" },
   subTaskText: { color: "#465A86", fontSize: 13, fontWeight: "600" },

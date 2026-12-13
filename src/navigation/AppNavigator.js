@@ -20,6 +20,7 @@ import AddTaskScreen from '../screens/AddTaskScreen';
 import TaskDetailScreen from '../screens/TaskDetailScreen';
 import SchemaEditorScreen from '../screens/SchemaEditorScreen';
 import ProgressScreen from '../screens/ProgressScreen';
+import BudgetScreen from '../screens/BudgetScreen';
 import NavigationAssistant from '../components/NavigationAssistant';
 import CalendarWidget from '../components/CalendarWidget';
 
@@ -207,6 +208,14 @@ function MainTabs() {
           options={{
             title: 'Progres',
             tabBarIcon: () => <Text style={{ fontSize: 22 }}>📈</Text>,
+          }}
+        />
+        <Tab.Screen
+          name="Budget"
+          component={BudgetScreen}
+          options={{
+            title: 'Buget',
+            tabBarIcon: () => <Text style={{ fontSize: 22 }}>💰</Text>,
           }}
         />
         <Tab.Screen
