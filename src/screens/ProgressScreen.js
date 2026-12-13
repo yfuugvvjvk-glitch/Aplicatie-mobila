@@ -1,6 +1,7 @@
 /**
  * Ecranul de Progres
  * Structură: Statistici → Categorii → Perioadă → Căutare/Filtrare → Task-uri → Subtask-uri → Linie progres + Concluzie
+ * Categoria Buget: afișează grafic Venituri/Cheltuieli/Economii
  */
 import React, { useMemo, useState } from 'react';
 import {
@@ -13,6 +14,13 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import {
+  calcBudgetSummary,
+  extractBudgetEntries,
+  filterByPeriod,
+  formatCurrency,
+} from '../utils/budgetUtils';
+import { extractAllFinancialEntries } from '../utils/categoryDefinitions';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTask } from '../context/TaskContext';
 
@@ -166,6 +174,128 @@ function SubTaskRow({ subTask, task, occurrences, color, period }) {
     </View>
   );
 }
+
+// ─── Componentă grafic Buget ──────────────────────────────────────────────────
+function BudgetView({ tasks, categories, period }) {
+  const { incomes, expenses } = useMemo(
+    () => extractAllFinancialEntries(tasks, categories),
+    [tasks, categories]
+  );
+  const filteredIncomes = useMemo(() => filterByPeriod(incomes, period), [incomes, period]);
+  const filteredExpenses = useMemo(() => filterByPeriod(expenses, period), [expenses, period]);
+  const { totalIncome, totalExpense, savings } = calcBudgetSummary(filteredIncomes, filteredExpenses);
+
+  const max = Math.max(totalIncome, totalExpense, 1);
+  const incomeW = Math.round((totalIncome / max) * 100);
+  const expenseW = Math.round((totalExpense / max) * 100);
+
+  const conclusion = useMemo(() => {
+    if (filteredIncomes.length === 0 && filteredExpenses.length === 0) {
+      return 'Nicio tranzacție în această perioadă. Adaugă task-uri cu subtask-uri Venituri sau Cheltuieli.';
+    }
+    const savingsText = savings >= 0
+      ? `ai economisit ${formatCurrency(savings)}`
+      : `ai cheltuit mai mult cu ${formatCurrency(Math.abs(savings))}`;
+    return `Ai încasat ${formatCurrency(totalIncome)}, ai cheltuit ${formatCurrency(totalExpense)} și ${savingsText}.`;
+  }, [filteredIncomes, filteredExpenses, totalIncome, totalExpense, savings]);
+
+  return (
+    <View style={budgetStyles.container}>
+      {/* Carduri sumar */}
+      <View style={budgetStyles.summaryRow}>
+        <View style={[budgetStyles.card, { borderTopColor: '#27AE60' }]}>
+          <Text style={budgetStyles.cardIcon}>💰</Text>
+          <Text style={[budgetStyles.cardValue, { color: '#27AE60' }]}>{formatCurrency(totalIncome)}</Text>
+          <Text style={budgetStyles.cardLabel}>Venituri</Text>
+        </View>
+        <View style={[budgetStyles.card, { borderTopColor: '#E74C3C' }]}>
+          <Text style={budgetStyles.cardIcon}>💸</Text>
+          <Text style={[budgetStyles.cardValue, { color: '#E74C3C' }]}>{formatCurrency(totalExpense)}</Text>
+          <Text style={budgetStyles.cardLabel}>Cheltuieli</Text>
+        </View>
+        <View style={[budgetStyles.card, { borderTopColor: savings >= 0 ? '#4A6CF7' : '#F5A623' }]}>
+          <Text style={budgetStyles.cardIcon}>{savings >= 0 ? '📈' : '📉'}</Text>
+          <Text style={[budgetStyles.cardValue, { color: savings >= 0 ? '#4A6CF7' : '#F5A623' }]}>
+            {savings >= 0 ? '+' : ''}{formatCurrency(savings)}
+          </Text>
+          <Text style={budgetStyles.cardLabel}>Economie</Text>
+        </View>
+      </View>
+
+      {/* Grafic bare */}
+      <View style={budgetStyles.chartBox}>
+        <Text style={budgetStyles.chartTitle}>📊 Grafic comparativ</Text>
+        <View style={budgetStyles.barRow}>
+          <Text style={budgetStyles.barLabel}>Venituri</Text>
+          <View style={budgetStyles.barBg}>
+            <View style={[budgetStyles.bar, { flex: incomeW / 100, backgroundColor: '#27AE60' }]} />
+          </View>
+          <Text style={[budgetStyles.barValue, { color: '#27AE60' }]}>{formatCurrency(totalIncome)}</Text>
+        </View>
+        <View style={budgetStyles.barRow}>
+          <Text style={budgetStyles.barLabel}>Cheltuieli</Text>
+          <View style={budgetStyles.barBg}>
+            <View style={[budgetStyles.bar, { flex: expenseW / 100, backgroundColor: '#E74C3C' }]} />
+          </View>
+          <Text style={[budgetStyles.barValue, { color: '#E74C3C' }]}>{formatCurrency(totalExpense)}</Text>
+        </View>
+      </View>
+
+      {/* Concluzie */}
+      <View style={budgetStyles.conclusionBox}>
+        <Text style={budgetStyles.conclusionLabel}>💡 Concluzie</Text>
+        <Text style={budgetStyles.conclusionText}>{conclusion}</Text>
+      </View>
+
+      {/* Lista tranzacții */}
+      {filteredIncomes.length > 0 && (
+        <>
+          <Text style={budgetStyles.listTitle}>💰 Venituri ({filteredIncomes.length})</Text>
+          {filteredIncomes.map((e) => (
+            <View key={e.id} style={[budgetStyles.txRow, { borderLeftColor: '#27AE60' }]}>
+              <Text style={budgetStyles.txLabel}>{e.label}</Text>
+              <Text style={[budgetStyles.txAmount, { color: '#27AE60' }]}>+{formatCurrency(e.amount)}</Text>
+            </View>
+          ))}
+        </>
+      )}
+      {filteredExpenses.length > 0 && (
+        <>
+          <Text style={budgetStyles.listTitle}>💸 Cheltuieli ({filteredExpenses.length})</Text>
+          {filteredExpenses.map((e) => (
+            <View key={e.id} style={[budgetStyles.txRow, { borderLeftColor: '#E74C3C' }]}>
+              <Text style={budgetStyles.txLabel}>{e.label}</Text>
+              <Text style={[budgetStyles.txAmount, { color: '#E74C3C' }]}>-{formatCurrency(e.amount)}</Text>
+            </View>
+          ))}
+        </>
+      )}
+    </View>
+  );
+}
+
+const budgetStyles = StyleSheet.create({
+  container: { marginTop: 8 },
+  summaryRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  card: { flex: 1, backgroundColor: '#fff', borderRadius: 12, padding: 12, alignItems: 'center', borderTopWidth: 3, shadowColor: '#2C3E6B', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.06, shadowRadius: 4, elevation: 2 },
+  cardIcon: { fontSize: 18, marginBottom: 4 },
+  cardValue: { fontSize: 14, fontWeight: '800' },
+  cardLabel: { fontSize: 10, color: '#9BA8C0', fontWeight: '600', marginTop: 2 },
+  chartBox: { backgroundColor: '#fff', borderRadius: 14, padding: 14, marginBottom: 10, shadowColor: '#2C3E6B', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.06, shadowRadius: 6, elevation: 2 },
+  chartTitle: { fontSize: 14, fontWeight: '700', color: '#2C3E6B', marginBottom: 10 },
+  barRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 8 },
+  barLabel: { width: 70, fontSize: 12, fontWeight: '600', color: '#5A6A9A' },
+  barBg: { flex: 1, height: 18, backgroundColor: '#F0F4FF', borderRadius: 9, overflow: 'hidden', flexDirection: 'row' },
+  bar: { height: '100%', borderRadius: 9 },
+  barValue: { width: 90, fontSize: 11, fontWeight: '700', textAlign: 'right' },
+  conclusionBox: { backgroundColor: '#E8EDFF', borderRadius: 10, padding: 12, marginBottom: 12 },
+  conclusionLabel: { fontSize: 11, fontWeight: '700', color: '#4A6CF7', marginBottom: 4 },
+  conclusionText: { fontSize: 13, color: '#2C3E6B', lineHeight: 20 },
+  listTitle: { fontSize: 13, fontWeight: '700', color: '#5A6A9A', marginBottom: 6, marginTop: 4 },
+  txRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#fff', borderRadius: 10, padding: 10, marginBottom: 4, borderLeftWidth: 3 },
+  txLabel: { flex: 1, fontSize: 13, color: '#2C3E6B', fontWeight: '600' },
+  txAmount: { fontSize: 13, fontWeight: '800' },
+});
 
 // ─── Componentă task row ──────────────────────────────────────────────────────
 function TaskRow({ task, allTasks, color, period }) {
@@ -458,31 +588,37 @@ export default function ProgressScreen() {
           </View>
         )}
 
-        {/* ── 5. Lista task-uri ── */}
-        <Text style={styles.sectionLabel}>
-          Task-uri {selectedCategory ? `· ${selectedCategory.name}` : ''} ({filteredTasks.length})
-        </Text>
-
-        {filteredTasks.length === 0 ? (
-          <View style={styles.empty}>
-            <Text style={styles.emptyIcon}>📭</Text>
-            <Text style={styles.emptyText}>
-              {search ? 'Niciun task găsit.' : 'Niciun task în această perioadă.'}
-            </Text>
-          </View>
+        {/* ── 5. Lista task-uri sau Grafic Buget ── */}
+        {selectedCategory && selectedCategory.name?.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes('buget') ? (
+          // Categoria Buget — afișăm graficul cu venituri/cheltuieli
+          <BudgetView tasks={tasks} categories={categories} period={period} />
         ) : (
-          filteredTasks.map((task) => {
-            const cat = categories.find((c) => c.id === task.categoryId);
-            return (
-              <TaskRow
-                key={task.recurrenceSeriesId || task.id}
-                task={task}
-                allTasks={tasks}
-                color={cat?.color || '#4A6CF7'}
-                period={period}
-              />
-            );
-          })
+          <>
+            <Text style={styles.sectionLabel}>
+              Task-uri {selectedCategory ? `· ${selectedCategory.name}` : ''} ({filteredTasks.length})
+            </Text>
+            {filteredTasks.length === 0 ? (
+              <View style={styles.empty}>
+                <Text style={styles.emptyIcon}>📭</Text>
+                <Text style={styles.emptyText}>
+                  {search ? 'Niciun task găsit.' : 'Niciun task în această perioadă.'}
+                </Text>
+              </View>
+            ) : (
+              filteredTasks.map((task) => {
+                const cat = categories.find((c) => c.id === task.categoryId);
+                return (
+                  <TaskRow
+                    key={task.recurrenceSeriesId || task.id}
+                    task={task}
+                    allTasks={tasks}
+                    color={cat?.color || '#4A6CF7'}
+                    period={period}
+                  />
+                );
+              })
+            )}
+          </>
         )}
 
         <View style={{ height: 40 }} />

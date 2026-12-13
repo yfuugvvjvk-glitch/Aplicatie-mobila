@@ -13,6 +13,7 @@ import {
   KeyboardAvoidingView,
   Keyboard,
   Platform,
+  Alert,
 } from "react-native";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -40,6 +41,8 @@ import {
   normalizeMedicationPlans,
 } from "../utils/medicationPlans";
 import { INCOME_TYPES, EXPENSE_TYPES } from "../utils/budgetUtils";
+import { getCategoryPresets, SUBTASK_KINDS } from "../utils/categoryDefinitions";
+import SubTaskSpecialEditor, { hasSpecialEditor } from "../components/SubTaskSpecialEditor";
 
 const PRIORITIES = [
   { key: "low", label: "Scăzută", color: "#27AE60", icon: "🟢" },
@@ -233,7 +236,9 @@ export default function AddTaskScreen({ navigation, route }) {
   const selectedCategoryName = normalizeCategory(
     categoryOptions.find((item) => item.id === categoryId)?.name,
   );
-  const subTaskPresets = CATEGORY_SUBTASK_PRESETS[selectedCategoryName] || [];
+  const subTaskPresets = getCategoryPresets(
+    categoryOptions.find((item) => item.id === categoryId)?.name || ''
+  );
   // dueDate stocat ca obiect Date sau null
   const [dueDate, setDueDate] = useState(() => {
     if (!existingTask?.dueDate) return null;
@@ -703,7 +708,7 @@ export default function AddTaskScreen({ navigation, route }) {
   const openSubTaskEditor = (item) => {
     setEditingSubTaskId(item.id);
     setEditingSubTaskTitle(item.title || '');
-    setEditingSubTaskKind(selectedCategoryName === 'sanatate' ? item.kind || 'standard' : 'standard');
+    setEditingSubTaskKind(selectedCategoryName === 'sanatate' ? item.kind || 'standard' : item.kind || 'standard');
     setEditingSubTaskStart(item.startsAt ? toLocalDateTimeValue(getTaskDate(item.startsAt)) : '');
     setEditingSubTaskEnd(item.endsAt ? toLocalDateTimeValue(getTaskDate(item.endsAt)) : '');
     setEditingSubTaskRecurrence(item.recurrence === 'every_n_days'
@@ -1876,7 +1881,7 @@ export default function AddTaskScreen({ navigation, route }) {
                     placeholder="Titlul subtaskului"
                     maxLength={100}
                   />
-                  {Platform.OS === 'web' ? (
+                  {Platform.OS === 'web' && selectedCategoryName !== 'buget' ? (
                     <>
                       <Text style={styles.label}>Începutul subtaskului — dată și oră</Text>
                       <input
@@ -1895,7 +1900,7 @@ export default function AddTaskScreen({ navigation, route }) {
                         style={{ width: '100%', marginTop: 8, border: '1px solid #D0D8F0', borderRadius: 10, padding: 10 }}
                       />
                     </>
-                  ) : (
+                  ) : selectedCategoryName !== 'buget' ? (
                     <View style={styles.subTaskActions}>
                       {[
                         ['subTaskStart', 'Început'],
@@ -1929,7 +1934,7 @@ export default function AddTaskScreen({ navigation, route }) {
                         );
                       })}
                     </View>
-                  )}
+                  ) : null}
                   {editingSubTaskStart && editingSubTaskEnd ? (
                     <View style={styles.subTaskActions}>
                       <TouchableOpacity style={styles.scopeChip} onPress={() => extendSubTask(5)}>
@@ -2273,44 +2278,12 @@ export default function AddTaskScreen({ navigation, route }) {
                       ) : null}
                     </>
                   ) : null}
-                  {selectedCategoryName === 'buget' && (editingSubTaskKind === 'income' || editingSubTaskKind === 'expense') ? (
-                    <View style={styles.budgetEditor}>
-                      <Text style={styles.label}>
-                        {editingSubTaskKind === 'income' ? '💰 Venit' : '💸 Cheltuială'}
-                      </Text>
-                      <TextInput
-                        style={styles.input}
-                        value={String(editingSubTaskDomainDetails.amount || '')}
-                        onChangeText={(v) => {
-                          if (/^\d*\.?\d*$/.test(v)) updateSubTaskDomainDetails('amount', v);
-                        }}
-                        keyboardType="decimal-pad"
-                        placeholder="Sumă (ex: 1500.00)"
-                        accessibilityLabel="Suma"
-                      />
-                      <Text style={styles.label}>
-                        {editingSubTaskKind === 'income' ? 'Tip venit' : 'Tip cheltuială'}
-                      </Text>
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                        <View style={styles.categoryRow}>
-                          {(editingSubTaskKind === 'income' ? INCOME_TYPES : EXPENSE_TYPES).map((t) => {
-                            const field = editingSubTaskKind === 'income' ? 'incomeType' : 'expenseType';
-                            const isActive = editingSubTaskDomainDetails[field] === t.key;
-                            return (
-                              <TouchableOpacity
-                                key={t.key}
-                                style={[styles.scopeChip, isActive && { backgroundColor: '#4A6CF7', borderColor: '#4A6CF7' }]}
-                                onPress={() => updateSubTaskDomainDetails(field, t.key)}
-                              >
-                                <Text style={[styles.scopeChipText, isActive && { color: '#fff' }]}>
-                                  {t.label}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </View>
-                      </ScrollView>
-                    </View>
+                  {hasSpecialEditor(editingSubTaskKind) ? (
+                    <SubTaskSpecialEditor
+                      kind={editingSubTaskKind}
+                      domainDetails={editingSubTaskDomainDetails}
+                      onChange={(newDetails) => setEditingSubTaskDomainDetails(newDetails)}
+                    />
                   ) : null}
                   {selectedCategoryName === 'sanatate' && !isEditingMedication ? (
                     <>

@@ -159,7 +159,7 @@ export default function BudgetScreen({ navigation }) {
           <Text style={styles.title}>💰 Buget</Text>
           <TouchableOpacity
             style={styles.addBtn}
-            onPress={() => navigation.navigate('AddTask')}
+            onPress={() => navigation.navigate('Home', { screen: 'AddTask' })}
           >
             <Text style={styles.addBtnText}>+ Task buget</Text>
           </TouchableOpacity>

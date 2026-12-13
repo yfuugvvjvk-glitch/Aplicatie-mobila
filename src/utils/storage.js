@@ -32,13 +32,15 @@ const EMPTY_WORKSPACE_DATA = {
 
 export const DEFAULT_CATEGORIES = [
   { id: '1', name: 'Muncă', color: '#4A90E2', icon: '💼' },
-  { id: '2', name: 'Casă', color: '#7ED321', icon: '🏠' },
+  { id: '2', name: 'Locuință', color: '#E67E22', icon: '🏡' },
   { id: '3', name: 'Sănătate', color: '#F5A623', icon: '💪' },
   { id: '4', name: 'Studiu', color: '#9B59B6', icon: '📚' },
   { id: '5', name: 'Cumpărături', color: '#E74C3C', icon: '🛒' },
-  { id: '6', name: 'Călătorii', color: '#1ABC9C', icon: '✈️' },
-  { id: '7', name: 'Sărbători', color: '#D35400', icon: '🎁' },
-  { id: '8', name: 'Buget', color: '#16A085', icon: '💰' },
+  { id: '6', name: 'Vacanțe', color: '#1ABC9C', icon: '✈️' },
+  { id: '7', name: 'Aniversări', color: '#E91E8C', icon: '🎂' },
+  { id: '8', name: 'Buget', color: '#27AE60', icon: '💰' },
+  { id: '9', name: 'Mașini', color: '#2980B9', icon: '🚗' },
+  { id: '10', name: 'Personal', color: '#7ED321', icon: '🏠' },
 ];
 
 const cacheKey = (userId) => `${CACHE_PREFIX}_${userId}`;

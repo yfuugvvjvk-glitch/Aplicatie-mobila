@@ -211,14 +211,6 @@ function MainTabs() {
           }}
         />
         <Tab.Screen
-          name="Budget"
-          component={BudgetScreen}
-          options={{
-            title: 'Buget',
-            tabBarIcon: () => <Text style={{ fontSize: 22 }}>💰</Text>,
-          }}
-        />
-        <Tab.Screen
           name="Messaging"
           component={MessagingScreen}
           options={{
