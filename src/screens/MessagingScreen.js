@@ -111,32 +111,48 @@ function MessageCard({ message, currentUserId, tasks, onSaveAsPersonal, onEdit, 
       {/* Acțiuni */}
       {expanded && (
         <View style={styles.msgActions}>
-          {/* Primit — salvare ca task personal */}
-          {isReceived && message.taskSnapshot && !message.savedAsPersonal && (
-            <TouchableOpacity
-              style={styles.btnSave}
-              onPress={() => onSaveAsPersonal(message)}
-              accessibilityRole="button"
-              accessibilityLabel="Salvează ca task personal"
-            >
-              <Text style={styles.btnSaveText}>💾 Salvează ca task personal</Text>
-            </TouchableOpacity>
+          {/* Primit — salvare ca task personal + editare */}
+          {isReceived && message.taskSnapshot && (
+            <View style={styles.msgReceivedActions}>
+              {!message.savedAsPersonal ? (
+                <TouchableOpacity
+                  style={styles.btnSave}
+                  onPress={() => onSaveAsPersonal(message)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Salvează ca task personal"
+                >
+                  <Text style={styles.btnSaveText}>💾 Salvează ca task personal</Text>
+                </TouchableOpacity>
+              ) : (
+                <Text style={styles.savedBadge}>✅ Salvat</Text>
+              )}
+              {/* Buton Editare — vizibil mereu pentru task-urile primite */}
+              <TouchableOpacity
+                style={styles.btnEdit}
+                onPress={async () => {
+                  if (message.savedAsPersonal && task) {
+                    // Task deja salvat — deschide editare directă
+                    navigation.navigate('Home', { screen: 'AddTask', params: { taskId: task.id } });
+                  } else {
+                    // Salvează mai întâi ca task personal, apoi deschide editare
+                    await onSaveAsPersonal(message);
+                    // Mic delay pentru ca task-ul să apară în store
+                    setTimeout(() => {
+                      if (message.taskId) {
+                        navigation.navigate('Home', { screen: 'AddTask', params: { taskId: message.taskId } });
+                      }
+                    }, 500);
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Editează task ca task personal"
+              >
+                <Text style={styles.btnEditText}>✏️ Editează task</Text>
+              </TouchableOpacity>
+            </View>
           )}
-          {isReceived && message.savedAsPersonal && (
-            <Text style={styles.savedBadge}>✅ Salvat ca task personal</Text>
-          )}
-
-          {/* Editare task primit — deschide task-ul salvat */}
-          {isReceived && message.savedAsPersonal && task && (
-            <TouchableOpacity
-              style={styles.btnOpen}
-              onPress={() => navigation.navigate('Home', {
-                screen: 'TaskDetail',
-                params: { taskId: task.id },
-              })}
-            >
-              <Text style={styles.btnOpenText}>✏️ Editează task personal</Text>
-            </TouchableOpacity>
+          {isReceived && !message.taskSnapshot && (
+            <Text style={styles.savedBadge}>📩 Mesaj fără task atașat</Text>
           )}
 
           {/* Deschide task (propriu) */}
@@ -767,6 +783,7 @@ const styles = StyleSheet.create({
   msgStatusBadge: { fontSize: 11, color: '#F5A623', fontWeight: '600', marginTop: 4 },
   msgActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   msgOwnActions: { flexDirection: 'row', gap: 8 },
+  msgReceivedActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   btnSave: {
     backgroundColor: '#27AE60', borderRadius: 10, paddingVertical: 10,
     paddingHorizontal: 14, alignItems: 'center',

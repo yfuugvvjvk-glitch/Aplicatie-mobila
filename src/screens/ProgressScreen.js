@@ -50,11 +50,18 @@ function normalize(value) {
 }
 
 // Elimină sufixele numerice și prefixele de serie din titluri
+// ex: "Antrenament forță · seria 1" → "Antrenament forță"
+// ex: "Rutina dimineții · seria 4" → "Rutina dimineții"
 function normalizeTitle(title) {
   return String(title || '')
-    .replace(/\s*[-·]\s*(seria|exemplul|nr\.?|apariția|repetarea|varianta)\s+\d+\s*$/i, '')
-    .replace(/\s*\(\s*repetarea\s+\d+\s*\)\s*$/i, '')
-    .replace(/\s*\(\s*\d+\s*\)\s*$/i, '')
+    // "· seria 1", "- seria 4", "· exemplul 2"
+    .replace(/\s*[·\-–—]\s*(seria|exemplul|nr\.?|apariția|repetarea|varianta|serie|instanta|instanța)\s*\d*\s*$/i, '')
+    // " seria 1" la final
+    .replace(/\s+(seria|serie|nr\.?)\s+\d+\s*$/i, '')
+    // "(repetarea 3)" sau "(3)"
+    .replace(/\s*\(\s*(repetarea|seria|nr\.?)?\s*\d+\s*\)\s*$/i, '')
+    // număr pur la final precedat de spațiu: "Task 5" → "Task"
+    .replace(/\s+\d+\s*$/, '')
     .trim();
 }
 function formatDate(isoString) {
@@ -122,45 +129,133 @@ function buildProgressConclusion(occurrences) {
   return lines.join(' ');
 }
 
-// ─── Componentă linie progres ─────────────────────────────────────────────────
+// ─── Componentă linie progres — grafic orizontal cu urcare/coborâre ──────────
 function ProgressLine({ occurrences, color, onDotPress }) {
   const conclusion = buildProgressConclusion(occurrences);
   const sorted = [...occurrences].sort((a, b) => new Date(getTaskDate(a)) - new Date(getTaskDate(b)));
 
+  // Calculăm înălțimea fiecărui punct pentru graficul de urcare/coborâre
+  // Bazat pe numărul de metrici completate sau simplu pe starea finalizat/nefinalizat
+  const DOT_AREA_HEIGHT = 80;
+  const DOT_SIZE = 16;
+  const DOT_MIN_Y = 10;
+  const DOT_MAX_Y = DOT_AREA_HEIGHT - DOT_SIZE - DOT_MIN_Y;
+
+  const getMetricValue = (o) => {
+    const vals = Object.values(o.metricValues || {}).filter((v) => typeof v === 'number' && v > 0);
+    if (vals.length > 0) return vals.reduce((a, b) => a + b, 0);
+    return o.completed ? 1 : 0;
+  };
+
+  const metricValues = sorted.map(getMetricValue);
+  const maxVal = Math.max(...metricValues, 1);
+  const minVal = Math.min(...metricValues, 0);
+  const range = maxVal - minVal || 1;
+
+  const getDotY = (val) => {
+    // Valori mai mari = mai sus (y mai mic)
+    const normalized = (val - minVal) / range;
+    return DOT_MAX_Y - Math.round(normalized * (DOT_MAX_Y - DOT_MIN_Y));
+  };
+
+  const DOT_SPACING = 72;
+  const totalWidth = Math.max(sorted.length * DOT_SPACING + 20, 300);
+
   return (
     <View style={[styles.progressLine, { borderLeftColor: color || '#4A6CF7' }]}>
-      {/* Linie grafică cu puncte clicabile */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.progressDots}>
-        <View style={styles.progressDotsInner}>
-          {/* Linie orizontală de conectare */}
-          <View style={[styles.progressConnector, { backgroundColor: (color || '#4A6CF7') + '40' }]} />
+      {/* Grafic orizontal cu urcare/coborâre */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <View style={{ width: totalWidth, height: DOT_AREA_HEIGHT + 50, position: 'relative' }}>
+          {/* Linii de conectare între puncte */}
+          {sorted.slice(0, -1).map((o, i) => {
+            const y1 = getDotY(metricValues[i]) + DOT_SIZE / 2;
+            const y2 = getDotY(metricValues[i + 1]) + DOT_SIZE / 2;
+            const x1 = i * DOT_SPACING + DOT_SIZE / 2 + 10;
+            const x2 = (i + 1) * DOT_SPACING + DOT_SIZE / 2 + 10;
+            const lineAngle = Math.atan2(y2 - y1, x2 - x1) * (180 / Math.PI);
+            const lineLength = Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2);
+            return (
+              <View
+                key={`line-${i}`}
+                style={{
+                  position: 'absolute',
+                  left: x1,
+                  top: y1,
+                  width: lineLength,
+                  height: 2,
+                  backgroundColor: (color || '#4A6CF7') + '60',
+                  transform: [{ rotate: `${lineAngle}deg` }],
+                  transformOrigin: '0 50%',
+                }}
+              />
+            );
+          })}
+
+          {/* Puncte clicabile */}
           {sorted.map((o, i) => {
             const isCompleted = !!o.completed;
-            const dotColor = isCompleted ? (color || '#4A6CF7') : '#D0D8F0';
+            // Verde = finalizat, Roșu = nefinalizat
+            const dotColor = isCompleted ? '#27AE60' : '#E74C3C';
+            const dotY = getDotY(metricValues[i]);
+            const dotX = i * DOT_SPACING + 10;
+
             return (
               <TouchableOpacity
                 key={o.id || i}
-                style={styles.progressDotWrap}
+                style={{
+                  position: 'absolute',
+                  left: dotX,
+                  top: dotY,
+                  alignItems: 'center',
+                  width: DOT_SIZE + 40,
+                  marginLeft: -20,
+                }}
                 onPress={() => onDotPress && onDotPress(o)}
                 accessibilityRole="button"
-                accessibilityLabel={`Apariție din ${formatDate(getTaskDate(o))}`}
+                accessibilityLabel={`${isCompleted ? 'Finalizat' : 'Nefinalizat'} - ${formatDate(getTaskDate(o))}`}
               >
-                <View style={[styles.progressDot, { backgroundColor: dotColor, borderColor: color || '#4A6CF7' }]} />
-                <Text style={[styles.progressDotDate, { color: isCompleted ? '#5A6A9A' : '#C0C8D8' }]} numberOfLines={1}>
+                {/* Bulina principală */}
+                <View style={{
+                  width: DOT_SIZE,
+                  height: DOT_SIZE,
+                  borderRadius: DOT_SIZE / 2,
+                  backgroundColor: dotColor,
+                  borderWidth: 2,
+                  borderColor: isCompleted ? '#1E8449' : '#C0392B',
+                  shadowColor: dotColor,
+                  shadowOffset: { width: 0, height: 2 },
+                  shadowOpacity: 0.4,
+                  shadowRadius: 3,
+                  elevation: 3,
+                }} />
+                {/* Data */}
+                <Text style={{ fontSize: 10, color: '#7B8AB8', marginTop: 4, textAlign: 'center' }} numberOfLines={1}>
                   {new Date(getTaskDate(o)).toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' })}
                 </Text>
-                <Text style={styles.progressDotStatus}>
-                  {isCompleted ? '✅' : '⏳'}
-                </Text>
-                {/* Sursa task-ului dacă e cross-task */}
+                {/* Sursa cross-task */}
                 {o.taskTitle && o.taskTitle !== o.title && (
-                  <Text style={styles.progressDotSource} numberOfLines={1}>📋 {o.taskTitle}</Text>
+                  <Text style={{ fontSize: 9, color: '#4A6CF7', textAlign: 'center' }} numberOfLines={1}>
+                    📋 {normalizeTitle(o.taskTitle)}
+                  </Text>
                 )}
               </TouchableOpacity>
             );
           })}
         </View>
       </ScrollView>
+
+      {/* Legendă */}
+      <View style={{ flexDirection: 'row', gap: 16, marginBottom: 8, marginLeft: 4 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: '#27AE60' }} />
+          <Text style={{ fontSize: 11, color: '#5A6A9A' }}>Finalizat</Text>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: '#E74C3C' }} />
+          <Text style={{ fontSize: 11, color: '#5A6A9A' }}>Nefinalizat</Text>
+        </View>
+        <Text style={{ fontSize: 11, color: '#9BA8C0' }}>· Apasă o bulină pentru a deschide task-ul</Text>
+      </View>
 
       {/* Concluzie */}
       <View style={styles.conclusionBox}>
@@ -180,7 +275,7 @@ function SubTaskRow({ subTask, task, occurrences, color, period, navigation }) {
 
   const handleDotPress = (occurrence) => {
     // Navighează la task-ul din care face parte apariția
-    const taskId = occurrence.parentTask?.id || task.id;
+    const taskId = occurrence.parentTask?.id || occurrence.id || task.id;
     if (navigation && taskId) {
       navigation.navigate('Home', { screen: 'TaskDetail', params: { taskId } });
     }
