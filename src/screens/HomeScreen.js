@@ -25,6 +25,8 @@ const FILTERS = [
   { key: 'completed', label: 'Finalizate' },
 ];
 
+const TASK_PAGE_SIZE = 40;
+
 const SORT_OPTIONS = [
   { key: 'default', label: '📋 Implicit (active primele)' },
   { key: 'dueDate_asc', label: '📅 Dată scadentă ↑' },
@@ -104,6 +106,14 @@ export default function HomeScreen({ navigation }) {
         .map((id) => filtered.find((t) => t.id === id))
         .concat(filtered.filter((t) => !manualOrder.includes(t.id)))
     : sortTasks(filtered, sortKey);
+
+  // Pe web lista nu este virtualizată: afișăm progresiv câte 40 de carduri.
+  const listKey = `${search}|${filter}|${sortKey}`;
+  const [pageState, setPageState] = useState({ key: listKey, count: TASK_PAGE_SIZE });
+  const visibleCount = pageState.key === listKey ? pageState.count : TASK_PAGE_SIZE;
+  const visibleTasks = sortedTasks.slice(0, visibleCount);
+  const hasMoreTasks = sortedTasks.length > visibleTasks.length;
+  const showMoreTasks = () => setPageState({ key: listKey, count: visibleCount + TASK_PAGE_SIZE });
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -250,7 +260,7 @@ export default function HomeScreen({ navigation }) {
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         >
           {renderListHeader()}
-          {sortedTasks.map((item) => (
+          {visibleTasks.map((item) => (
             <div
               key={item.id}
               draggable
@@ -266,12 +276,27 @@ export default function HomeScreen({ navigation }) {
               />
             </div>
           ))}
+          {hasMoreTasks ? (
+            <TouchableOpacity
+              style={{ marginTop: 8, paddingVertical: 14, alignItems: 'center' }}
+              onPress={showMoreTasks}
+              accessibilityRole="button"
+            >
+              <Text style={{ color: '#4A6CF7', fontWeight: '700', fontSize: 15 }}>
+                Afișează mai multe ({sortedTasks.length - visibleTasks.length} rămase)
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </ScrollView>
       ) : (
         // Mobile: FlatList normală
         <FlatList
           data={sortedTasks}
           keyExtractor={(item) => item.id}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews
           renderItem={({ item }) => (
             <TaskCard
               task={item}

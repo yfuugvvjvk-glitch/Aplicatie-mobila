@@ -252,6 +252,14 @@ export default function AddTaskScreen({ navigation, route }) {
   const [reminderAt, setReminderAt] = useState(() =>
     getTaskDate(existingTask?.reminderAt)
   );
+  const [dailyReminderEnabled, setDailyReminderEnabled] = useState(() =>
+    existingTask ? existingTask.dailyReminderEnabled !== false : true
+  );
+  const [dailyReminderTime, setDailyReminderTime] = useState(() =>
+    existingTask?.dailyReminderTime
+    || existingTask?.domainDetails?.dailyReminderTime
+    || '18:00'
+  );
   const [taskRecurrence, setTaskRecurrence] = useState(
     existingTask?.taskRecurrence === 'every_n_days'
       ? 'selected_dates'
@@ -319,7 +327,10 @@ export default function AddTaskScreen({ navigation, route }) {
   const visibility = 'personal';
   const assignedMemberIds = existingTask?.assignedMemberIds || [];
   const targetDepartmentIds = existingTask?.targetDepartmentIds || [];
-  const notificationMethods = ['device'];
+  const [notificationMethods, setNotificationMethods] = useState(() => {
+    const stored = existingTask?.domainDetails?.notificationMethods;
+    return Array.isArray(stored) && stored.length ? stored : ['device'];
+  });
 
   useEffect(() => {
     let active = true;
@@ -405,6 +416,9 @@ export default function AddTaskScreen({ navigation, route }) {
     if (reminderAt && notificationMethods.length === 0) {
       newErrors.reminder = 'Alege cel puțin un mod de notificare.';
     }
+    if (dailyReminderEnabled && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(dailyReminderTime)) {
+      newErrors.reminder = 'Ora reminderului zilnic trebuie să fie în format HH:MM.';
+    }
     if (taskScope === 'recipients' && selectedRecipientIds.length === 0) {
       newErrors.recipients = 'Selectează cel puțin un utilizator.';
     }
@@ -480,8 +494,9 @@ export default function AddTaskScreen({ navigation, route }) {
     const domainDetails = {
       ...(subTasks.length ? {} : existingTask?.domainDetails || {}),
       notificationMethods,
+      dailyReminderTime,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-      ...(categoryId && categoryOptions.find((item) => item.id === categoryId)?.name === 'Buget'
+      ...(selectedCategoryName === 'buget'
         ? {
           budgetAmount: budgetAmount.trim() ? Number(budgetAmount.replace(',', '.')) : null,
           budgetStart: budgetStart || null,
@@ -508,6 +523,8 @@ export default function AddTaskScreen({ navigation, route }) {
       hasReminder: Boolean(reminderAt),
       reminderAt: reminderAt ? reminderAt.toISOString() : null,
       reminderRecurrence: 'none',
+      dailyReminderEnabled,
+      dailyReminderTime,
       taskRecurrence,
       taskRecurrenceInterval: 1,
       taskRecurrenceDates: taskRecurrence === 'selected_dates' ? taskRecurrenceDates : [],
@@ -708,7 +725,7 @@ export default function AddTaskScreen({ navigation, route }) {
   const openSubTaskEditor = (item) => {
     setEditingSubTaskId(item.id);
     setEditingSubTaskTitle(item.title || '');
-    setEditingSubTaskKind(selectedCategoryName === 'sanatate' ? item.kind || 'standard' : item.kind || 'standard');
+    setEditingSubTaskKind(item.kind || 'standard');
     setEditingSubTaskStart(item.startsAt ? toLocalDateTimeValue(getTaskDate(item.startsAt)) : '');
     setEditingSubTaskEnd(item.endsAt ? toLocalDateTimeValue(getTaskDate(item.endsAt)) : '');
     setEditingSubTaskRecurrence(item.recurrence === 'every_n_days'
@@ -1007,7 +1024,7 @@ export default function AddTaskScreen({ navigation, route }) {
         subTaskDomainDetails.healthExercises = healthExercises;
       }
     }
-    if (selectedCategoryName === 'calatorii') {
+    if (selectedCategoryName === 'concedii' || selectedCategoryName === 'calatorii') {
       const hotels = editingTravelHotels
         .map((hotel) => {
           const pricePerNight = hotel.pricePerNight.trim()
@@ -1035,7 +1052,7 @@ export default function AddTaskScreen({ navigation, route }) {
         plannedTotalCost: hotels.reduce((total, hotel) => total + (hotel.totalCost || 0), 0),
       };
     }
-    if (selectedCategoryName === 'studiu') {
+    if (selectedCategoryName === 'dezvoltarepersonala' || selectedCategoryName === 'studiu') {
       const books = editingStudyBooks
         .map((book) => ({
           title: book.title.trim(),
@@ -1091,7 +1108,7 @@ export default function AddTaskScreen({ navigation, route }) {
           ? shoppingItems.reduce((total, item) => total + item.estimatedPrice, 0)
           : null,
       };
-    } else if (selectedCategoryName === 'sarbatori') {
+    } else if (selectedCategoryName === 'aniversari' || selectedCategoryName === 'sarbatori') {
       const gifts = editingGifts
         .map((gift) => ({
           name: gift.name.trim(),
@@ -1123,7 +1140,7 @@ export default function AddTaskScreen({ navigation, route }) {
           return {
           ...item,
           title,
-          kind: isEditingMedication ? 'medication' : 'standard',
+          kind: isEditingMedication ? 'medication' : (editingSubTaskKind || 'standard'),
           startsAt: startDate ? startDate.toISOString() : null,
           endsAt: endDate ? endDate.toISOString() : null,
           recurrence: editingSubTaskRecurrence,
@@ -1330,7 +1347,7 @@ export default function AddTaskScreen({ navigation, route }) {
                 </TouchableOpacity>
               ))}
             </View>
-            {categoryOptions.find((item) => item.id === categoryId)?.name === 'Buget' ? (
+            {selectedCategoryName === 'buget' ? (
               <View style={styles.field}>
                 <Text style={styles.label}>Bugetul perioadei</Text>
                 <TextInput
@@ -1606,6 +1623,7 @@ export default function AddTaskScreen({ navigation, route }) {
                         : [...current, opt.key];
                       // Cel puțin o metodă trebuie selectată
                       if (updated.length > 0) {
+                        setNotificationMethods(updated);
                         setSaveError('');
                       }
                     }}
@@ -1623,6 +1641,59 @@ export default function AddTaskScreen({ navigation, route }) {
             <Text style={styles.helperText}>
               Poți selecta mai multe modalități. Email și SMS necesită date de contact configurate în profil.
             </Text>
+            <View style={styles.reminderTimeRow}>
+              <TouchableOpacity
+                style={[styles.reminderTimeChip, dailyReminderEnabled && styles.reminderTimeChipActive]}
+                onPress={() => setDailyReminderEnabled((current) => !current)}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: dailyReminderEnabled }}
+                accessibilityLabel="Reminder zilnic automat"
+              >
+                <Text style={[styles.reminderTimeText, dailyReminderEnabled && styles.reminderTimeTextActive]}>
+                  🔁 Reminder zilnic {dailyReminderEnabled ? 'activ' : 'oprit'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            {dailyReminderEnabled ? (
+              <>
+                <Text style={styles.reminderOptionLabel}>Ora la care vrei să fii notificat zilnic</Text>
+                {Platform.OS === 'web' ? (
+                  <input
+                    type="time"
+                    value={dailyReminderTime}
+                    onChange={(event) => {
+                      setDailyReminderTime(event.target.value || '18:00');
+                      setSaveError('');
+                    }}
+                    aria-label="Ora reminderului zilnic"
+                    style={{
+                      width: '100%',
+                      border: '1px solid #D0D8F0',
+                      borderRadius: 12,
+                      padding: '12px',
+                      fontSize: 15,
+                      color: '#2C3E6B',
+                      backgroundColor: '#fff',
+                    }}
+                  />
+                ) : (
+                  <TextInput
+                    style={styles.input}
+                    value={dailyReminderTime}
+                    onChangeText={(value) => setDailyReminderTime(value)}
+                    placeholder="HH:MM"
+                    keyboardType="numbers-and-punctuation"
+                    maxLength={5}
+                    accessibilityLabel="Ora reminderului zilnic"
+                  />
+                )}
+                <Text style={styles.helperText}>
+                  {startsAt || dueDate
+                    ? `Se repetă zilnic ${startsAt ? `din ${formatDateDisplay(startsAt)}` : 'de azi'} ${dueDate ? `până la ${formatDateDisplay(dueDate)}` : 'timp de 30 de zile'}, la ora ${dailyReminderTime}. Taskurile cu doar termen-limită se leagă automat de acest reminder.`
+                    : 'Adaugă o dată de început sau un termen pentru a activa reminderul zilnic.'}
+                </Text>
+              </>
+            ) : null}
             <Text style={[styles.reminderOptionLabel, { marginTop: 10 }]}>Data și ora exactă</Text>
             {Platform.OS === 'web' ? (
               <input
@@ -1954,14 +2025,16 @@ export default function AddTaskScreen({ navigation, route }) {
                     maxLength={500}
                     accessibilityLabel={subTaskDetailsField.label}
                   />
-                  {selectedCategoryName === 'munca' || selectedCategoryName === 'sanatate' ? (
+                  {selectedCategoryName === 'serviciu'
+                  || selectedCategoryName === 'munca'
+                  || selectedCategoryName === 'sanatate' ? (
                     renderSubTaskDomainTextField(
                       'location',
                       selectedCategoryName === 'sanatate' ? 'Sală / locație' : 'Loc de muncă / traseu',
                       'Locație',
                     )
                   ) : null}
-                  {selectedCategoryName === 'calatorii' ? (
+                  {selectedCategoryName === 'concedii' || selectedCategoryName === 'calatorii' ? (
                     <>
                       {renderSubTaskDomainTextField('location', 'Destinație / adresă', 'Locație')}
                       <Text style={styles.label}>Hoteluri / cazări în această călătorie</Text>
@@ -2122,7 +2195,7 @@ export default function AddTaskScreen({ navigation, route }) {
                       ) : null}
                     </View>
                   ) : null}
-                  {selectedCategoryName === 'studiu' ? (
+                  {selectedCategoryName === 'dezvoltarepersonala' || selectedCategoryName === 'studiu' ? (
                     <View style={styles.field}>
                       <Text style={styles.label}>Cărți citite în acest subtask</Text>
                       {editingStudyBooks.map((book, index) => (
@@ -2204,14 +2277,14 @@ export default function AddTaskScreen({ navigation, route }) {
                       </TouchableOpacity>
                     </View>
                   ) : null}
-                  {selectedCategoryName === 'casa' ? (
+                  {selectedCategoryName === 'locuinta' || selectedCategoryName === 'casa' ? (
                     <>
                       {renderSubTaskDomainTextField('location', 'Locație / adresă', 'Locul activității')}
                       {renderSubTaskDomainTextField('mealName', 'Mâncare pregătită (opțional)', 'Numele preparatului')}
                       {renderSubTaskDomainTextField('meetingWith', 'Persoană întâlnită (opțional)', 'Numele persoanei')}
                     </>
                   ) : null}
-                  {selectedCategoryName === 'sarbatori' ? (
+                  {selectedCategoryName === 'aniversari' || selectedCategoryName === 'sarbatori' ? (
                     <>
                       <Text style={styles.label}>Cadouri / produse cumpărate</Text>
                       {editingGifts.map((gift, index) => (

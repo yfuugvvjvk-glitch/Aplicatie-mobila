@@ -7,15 +7,24 @@ function normalizeCategory(value) {
 
 export const SUBTASK_PLAN_FIELDS = {
   munca: [],
+  serviciu: [],
   calatorii: [
+    { key: 'duration_minutes', label: 'Durată planificată', unit: 'minute' },
+  ],
+  concedii: [
     { key: 'duration_minutes', label: 'Durată planificată', unit: 'minute' },
   ],
   cumparaturi: [],
   sarbatori: [],
+  aniversari: [],
   buget: [],
   casa: [],
+  locuinta: [],
   studiu: [],
+  dezvoltarepersonala: [],
   sanatate: [],
+  masini: [],
+  taskuriintreconturi: [],
 };
 
 const CATEGORY_PLAN_KEYS = {
@@ -40,22 +49,45 @@ const CATEGORY_COMPLETION_KEYS = {
     'doses_missed',
   ],
   munca: ['duration_minutes'],
+  serviciu: ['duration_minutes'],
   calatorii: ['duration_minutes', 'rating', 'total_cost'],
+  concedii: ['duration_minutes', 'rating', 'total_cost'],
   cumparaturi: ['total_cost', 'items_count'],
   casa: ['duration_minutes'],
+  locuinta: ['duration_minutes', 'total_cost'],
   studiu: ['pages_read', 'study_minutes', 'rating', 'book_purchase_cost'],
+  dezvoltarepersonala: ['pages_read', 'study_minutes', 'rating', 'book_purchase_cost'],
   sarbatori: ['actual_cost', 'quantity'],
+  aniversari: ['actual_cost', 'quantity'],
+  buget: ['actual_amount', 'amount'],
+  masini: ['amount', 'total_cost'],
 };
 
 const CATEGORY_DOMAIN_DETAIL_KEYS = {
   munca: ['location'],
+  serviciu: ['location'],
   calatorii: ['location', 'hotelName', 'activities', 'hotels', 'plannedTotalCost'],
+  concedii: ['location', 'hotelName', 'activities', 'hotels', 'plannedTotalCost'],
   cumparaturi: ['location', 'shoppingItems', 'plannedTotalCost'],
   sarbatori: ['giftName', 'giftStore', 'giftPrice', 'gifts'],
-  buget: ['budgetAmount', 'budgetStart', 'budgetEnd'],
+  aniversari: ['giftName', 'giftStore', 'giftPrice', 'gifts'],
+  buget: [
+    'budgetAmount',
+    'budgetStart',
+    'budgetEnd',
+    'budgetKind',
+    'amount',
+    'incomeType',
+    'expenseType',
+    'financialItems',
+  ],
   casa: ['location', 'mealName', 'meetingWith'],
+  locuinta: ['location', 'mealName', 'meetingWith'],
   studiu: ['bookTitle', 'pagesRead', 'totalPages', 'studyMinutes', 'books'],
+  dezvoltarepersonala: ['bookTitle', 'pagesRead', 'totalPages', 'studyMinutes', 'books'],
   sanatate: ['location', 'healthExercises'],
+  masini: ['insuranceName', 'serviceName', 'tiresName', 'fuelName', 'price', 'location'],
+  taskuriintreconturi: ['location', 'note', 'recipientName'],
 };
 
 export function getSubTaskPlanFields(categoryName) {

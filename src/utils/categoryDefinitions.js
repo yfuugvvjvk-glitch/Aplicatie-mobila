@@ -79,8 +79,14 @@ export const CATEGORY_PRESETS = {
   concediu: [
     { title: 'Planificare concediu', kind: SUBTASK_KINDS.VACATION_PLAN },
   ],
+  concedii: [
+    { title: 'Planificare concediu', kind: SUBTASK_KINDS.VACATION_PLAN },
+  ],
   munca: [
     { title: 'Activitate muncă', kind: SUBTASK_KINDS.WORK_ACTIVITY },
+  ],
+  serviciu: [
+    { title: 'Activitate serviciu', kind: SUBTASK_KINDS.WORK_ACTIVITY },
   ],
   aniversari: [
     { title: 'Zi de naștere', kind: SUBTASK_KINDS.BIRTHDAY },
@@ -98,8 +104,14 @@ export const CATEGORY_PRESETS = {
   studiu: [
     { title: 'Lectură', kind: SUBTASK_KINDS.READING },
   ],
+  dezvoltarepersonala: [
+    { title: 'Lectură', kind: SUBTASK_KINDS.READING },
+  ],
   cumparaturi: [
     { title: 'Cumpărături magazin', kind: SUBTASK_KINDS.SHOPPING },
+  ],
+  taskuriintreconturi: [
+    { title: 'Task trimis altui cont', kind: SUBTASK_KINDS.WORK_ACTIVITY },
   ],
 };
 

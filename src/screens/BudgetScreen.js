@@ -4,13 +4,10 @@
  */
 import React, { useMemo, useState } from 'react';
 import {
-  Modal,
-  Platform,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -168,7 +165,7 @@ export default function BudgetScreen({ navigation }) {
         {!hasBudgetCategory && (
           <View style={styles.warningBox}>
             <Text style={styles.warningText}>
-              ⚠️ Nu există categoria "Buget". Creează-o din tab-ul Categorii, apoi adaugă task-uri cu subtask-uri Venituri/Cheltuieli.
+              ⚠️ Nu există categoria „Buget”. Creează-o din tab-ul Categorii, apoi adaugă task-uri cu subtask-uri Venituri/Cheltuieli.
             </Text>
           </View>
         )}

@@ -15,6 +15,8 @@ const LEGACY_MIGRATION_KEY = 'TaskManager_encrypted_migration_complete';
 const LEGACY_KEYS = ['@TaskManager:tasks', '@TaskManager:categories', '@TaskManager:user'];
 const WEB_KEY_DATABASE = 'TaskManager_secure_keys';
 const WEB_KEY_STORE = 'keys';
+const WEB_DATA_DATABASE = 'TaskManager_secure_data';
+const WEB_DATA_STORE = 'cache';
 let encryptionKeyPromise;
 
 const EMPTY_WORKSPACE_DATA = {
@@ -31,16 +33,16 @@ const EMPTY_WORKSPACE_DATA = {
 };
 
 export const DEFAULT_CATEGORIES = [
-  { id: '1', name: 'Muncă', color: '#4A90E2', icon: '💼' },
+  { id: '1', name: 'Serviciu', color: '#4A90E2', icon: '💼' },
   { id: '2', name: 'Locuință', color: '#E67E22', icon: '🏡' },
   { id: '3', name: 'Sănătate', color: '#F5A623', icon: '💪' },
-  { id: '4', name: 'Studiu', color: '#9B59B6', icon: '📚' },
+  { id: '4', name: 'Dezvoltare personală', color: '#9B59B6', icon: '📚' },
   { id: '5', name: 'Cumpărături', color: '#E74C3C', icon: '🛒' },
-  { id: '6', name: 'Vacanțe', color: '#1ABC9C', icon: '✈️' },
+  { id: '6', name: 'Concedii', color: '#1ABC9C', icon: '✈️' },
   { id: '7', name: 'Aniversări', color: '#E91E8C', icon: '🎂' },
   { id: '8', name: 'Buget', color: '#27AE60', icon: '💰' },
   { id: '9', name: 'Mașini', color: '#2980B9', icon: '🚗' },
-  { id: '10', name: 'Personal', color: '#7ED321', icon: '🏠' },
+  { id: '10', name: 'Taskuri între conturi', color: '#7ED321', icon: '🤝' },
 ];
 
 const cacheKey = (userId) => `${CACHE_PREFIX}_${userId}`;
@@ -143,6 +145,73 @@ async function getWebEncryptionKey() {
   }
 }
 
+function openWebDataDatabase() {
+  if (!globalThis.indexedDB) {
+    throw new Error('Stocarea locală IndexedDB nu este disponibilă în acest browser.');
+  }
+  return new Promise((resolve, reject) => {
+    const request = globalThis.indexedDB.open(WEB_DATA_DATABASE, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(WEB_DATA_STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(
+      request.error || new Error('Baza de date locală nu a putut fi deschisă.')
+    );
+    request.onblocked = () => reject(
+      new Error('Baza de date locală este blocată de o altă filă.')
+    );
+  });
+}
+
+let webDataDatabasePromise;
+
+function getWebDataDatabase() {
+  if (!webDataDatabasePromise) {
+    webDataDatabasePromise = openWebDataDatabase();
+  }
+  return webDataDatabasePromise;
+}
+
+async function readWebData(key) {
+  const database = await getWebDataDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(WEB_DATA_STORE, 'readonly');
+    const request = transaction.objectStore(WEB_DATA_STORE).get(key);
+    request.onsuccess = () => resolve(request.result ?? null);
+    request.onerror = () => reject(
+      request.error || new Error('Datele locale nu au putut fi citite.')
+    );
+    transaction.onabort = () => reject(
+      transaction.error || new Error('Citirea datelor locale a fost întreruptă.')
+    );
+  });
+}
+
+async function writeWebData(key, value) {
+  const database = await getWebDataDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(WEB_DATA_STORE, 'readwrite');
+    const request = transaction.objectStore(WEB_DATA_STORE).put(value, key);
+    request.onerror = () => reject(
+      request.error || new Error('Datele locale nu au putut fi salvate.')
+    );
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(
+      transaction.error || new Error('Salvarea datelor locale a fost întreruptă.')
+    );
+  });
+}
+
+export async function getCacheRevision(userId) {
+  if (Platform.OS !== 'web') return null;
+  try {
+    return await readWebData(`${cacheKey(userId)}:rev`);
+  } catch {
+    return null;
+  }
+}
+
 function parseLegacyArray(json, label) {
   if (!json) return [];
   const data = JSON.parse(json);
@@ -216,34 +285,59 @@ async function getEncryptionKey() {
 }
 
 async function readEncrypted(key) {
-  const stored = await AsyncStorage.getItem(key);
-  if (stored === null) return null;
   if (Platform.OS === 'web') {
-    let legacyData;
-    try {
-      legacyData = JSON.parse(stored);
-    } catch {
-      legacyData = undefined;
-    }
-    if (legacyData !== undefined) {
-      await writeEncrypted(key, legacyData);
-      return legacyData;
+    const storedInIdb = await readWebData(key);
+    if (storedInIdb !== null) {
+      try {
+        const combined = storedInIdb instanceof Uint8Array
+          ? storedInIdb
+          : storedInIdb instanceof ArrayBuffer
+            ? new Uint8Array(storedInIdb)
+            : hexToBytes(String(storedInIdb));
+        const iv = combined.slice(0, 12);
+        const ciphertext = combined.slice(12);
+        const plaintext = await globalThis.crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv },
+          await getEncryptionKey(),
+          ciphertext
+        );
+        return JSON.parse(bytesToUtf8(new Uint8Array(plaintext)));
+      } catch (error) {
+        throw new Error(`Datele locale nu au putut fi decriptate: ${error.message}`);
+      }
     }
 
+    // Migrare din localStorage (versiunile anterioare) în IndexedDB.
+    const legacyStored = await AsyncStorage.getItem(key);
+    if (legacyStored === null) return null;
+    let parsed;
     try {
-      const combined = hexToBytes(stored);
-      const iv = combined.slice(0, 12);
-      const ciphertext = combined.slice(12);
-      const plaintext = await globalThis.crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv },
-        await getEncryptionKey(),
-        ciphertext
-      );
-      return JSON.parse(bytesToUtf8(new Uint8Array(plaintext)));
-    } catch (error) {
-      throw new Error(`Datele locale nu au putut fi decriptate: ${error.message}`);
+      parsed = JSON.parse(legacyStored);
+    } catch {
+      parsed = undefined;
     }
+    if (parsed === undefined) {
+      try {
+        const combined = hexToBytes(legacyStored);
+        const iv = combined.slice(0, 12);
+        const ciphertext = combined.slice(12);
+        const plaintext = await globalThis.crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv },
+          await getEncryptionKey(),
+          ciphertext
+        );
+        parsed = JSON.parse(bytesToUtf8(new Uint8Array(plaintext)));
+      } catch (error) {
+        throw new Error(`Datele locale nu au putut fi decriptate: ${error.message}`);
+      }
+    }
+    await writeEncrypted(key, parsed);
+    await AsyncStorage.removeItem(key);
+    return parsed;
   }
+
+  const stored = await AsyncStorage.getItem(key);
+  if (stored === null) return null;
   try {
     const encryptionKey = await getEncryptionKey();
     const sealedData = AESSealedData.fromCombined(hexToBytes(stored));
@@ -266,7 +360,9 @@ async function writeEncrypted(key, value) {
       const combined = new Uint8Array(iv.length + ciphertext.byteLength);
       combined.set(iv);
       combined.set(new Uint8Array(ciphertext), iv.length);
-      await AsyncStorage.setItem(key, bytesToHex(combined));
+      await writeWebData(key, combined);
+      // Marker mic pentru sincronizarea între file (IndexedDB nu emite evenimente „storage”).
+      await writeWebData(`${key}:rev`, Date.now());
     } catch (error) {
       throw new Error(`Datele locale nu au putut fi criptate: ${error.message}`);
     }

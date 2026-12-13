@@ -146,7 +146,13 @@ export default function NavigationAssistant({ navigation }) {
     const dueDate = normalized.includes('maine') || normalized.includes('mâine')
       ? localDate('maine', null).toISOString()
       : new Date().toISOString();
-    const category = categories.find((item) => normalize(item.name) === 'personal') || categories[0];
+    const category = categories.find((item) => item.id === '10')
+      || categories.find((item) => normalize(item.name).includes('conturi'))
+      || categories.find((item) => normalize(item.name).includes('personal'))
+      || categories[0];
+    const dailyReminderTime = reminderAt
+      ? `${String(new Date(reminderAt).getHours()).padStart(2, '0')}:${String(new Date(reminderAt).getMinutes()).padStart(2, '0')}`
+      : '18:00';
     const taskData = {
       id: generateId(),
       title,
@@ -161,8 +167,11 @@ export default function NavigationAssistant({ navigation }) {
       endsAt,
       hasReminder: Boolean(reminderAt),
       reminderAt,
+      dailyReminderEnabled: true,
+      dailyReminderTime,
       domainDetails: {
         notificationMethods: ['device'],
+        dailyReminderTime,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       },
       reminderRecurrence: 'none',
@@ -212,6 +221,11 @@ export default function NavigationAssistant({ navigation }) {
           addAssistantReply('Am deschis meniul Progres.');
           return;
         }
+        if (normalized.includes('buget') || normalized.includes('venit') || normalized.includes('cheltuieli')) {
+          navigateTo('Budget');
+          addAssistantReply('Am deschis ecranul Buget cu venituri, cheltuieli, economii și graficul comparativ.');
+          return;
+        }
         if (normalized.includes('categorie')) {
           navigateTo('Categories');
           addAssistantReply('Am deschis meniul Categorii.');
@@ -233,6 +247,12 @@ export default function NavigationAssistant({ navigation }) {
         } else {
           addAssistantReply(`Astăzi ai ${todayTasks.length} taskuri:\n${todayTasks.map((task) => `• ${task.title}`).join('\n')}`);
         }
+        return;
+      }
+
+      if (normalized.includes('buget') || normalized.includes('venit') || normalized.includes('cheltuieli')) {
+        navigateTo('Budget');
+        addAssistantReply('Am deschis ecranul Buget. Aici vezi veniturile, cheltuielile, economia și graficul comparativ pe perioade.');
         return;
       }
 
@@ -258,7 +278,7 @@ export default function NavigationAssistant({ navigation }) {
         return;
       }
 
-      addAssistantReply('Pot să deschid Task-uri, Categorii, Progres, Mesaje sau Profil. Pot crea taskuri personale și pot explica cum trimiți taskuri altor utilizatori demo.');
+      addAssistantReply('Pot să deschid Task-uri, Categorii, Progres, Buget, Mesaje sau Profil. Pot crea taskuri personale, pot programa reminder zilnic pe dispozitiv/email și pot explica zonele Serviciu, Locuință, Sănătate, Dezvoltare personală, Cumpărături, Concedii, Aniversări, Buget, Mașini și Taskuri între conturi.');
     } catch (error) {
       addAssistantReply(error.message || 'Cererea nu a putut fi procesată.');
     }

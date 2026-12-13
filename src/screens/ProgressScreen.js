@@ -41,6 +41,8 @@ const SORT_OPTIONS = [
   { key: 'completion', label: 'Finalizate primele' },
 ];
 
+const PROGRESS_PAGE_SIZE = 20;
+
 // ─── Utilitare ────────────────────────────────────────────────────────────────
 function normalize(value) {
   return String(value || '').trim().toLowerCase()
@@ -383,6 +385,11 @@ export default function ProgressScreen() {
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState('date_desc');
   const [showSortMenu, setShowSortMenu] = useState(false);
+  const progressListKey = `${selectedCategoryId}|${period}|${search}|${sortKey}`;
+  const [visibleState, setVisibleState] = useState({
+    key: progressListKey,
+    count: PROGRESS_PAGE_SIZE,
+  });
 
   // Categoriile care au cel puțin un task
   const activeCategories = useMemo(() => {
@@ -438,6 +445,16 @@ export default function ProgressScreen() {
 
     return result;
   }, [tasks, selectedCategoryId, period, search, sortKey]);
+
+  const visibleTaskCount = visibleState.key === progressListKey
+    ? visibleState.count
+    : PROGRESS_PAGE_SIZE;
+  const visibleTaskItems = filteredTasks.slice(0, visibleTaskCount);
+  const hasMoreTasks = filteredTasks.length > visibleTaskItems.length;
+  const showMoreTasks = () => setVisibleState({
+    key: progressListKey,
+    count: visibleTaskCount + PROGRESS_PAGE_SIZE,
+  });
 
   // Statistici pentru categoria/perioada selectată
   const periodStats = useMemo(() => {
@@ -605,7 +622,7 @@ export default function ProgressScreen() {
                 </Text>
               </View>
             ) : (
-              filteredTasks.map((task) => {
+              visibleTaskItems.map((task) => {
                 const cat = categories.find((c) => c.id === task.categoryId);
                 return (
                   <TaskRow
@@ -618,6 +635,17 @@ export default function ProgressScreen() {
                 );
               })
             )}
+            {hasMoreTasks ? (
+              <TouchableOpacity
+                style={{ paddingVertical: 14, alignItems: 'center' }}
+                onPress={showMoreTasks}
+                accessibilityRole="button"
+              >
+                <Text style={{ color: '#4A6CF7', fontWeight: '700', fontSize: 14 }}>
+                  Afișează mai multe ({filteredTasks.length - visibleTaskItems.length} rămase)
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </>
         )}
 

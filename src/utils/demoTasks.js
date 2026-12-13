@@ -811,7 +811,7 @@ export function createDemoRecurringHistoryTasks() {
   ];
 }
 
-export function createDemoMessageSeed(tasks) {
+export function createDemoMessageSeed(tasks, count = 100) {
   const selectableTasks = (tasks || []).filter((task) =>
     task && task.id && task.categoryId
   );
@@ -819,12 +819,15 @@ export function createDemoMessageSeed(tasks) {
 
   const accountPairs = [
     ['demo-account-admin', 'demo-account-tester-one'],
-    ['demo-account-tester-one', 'demo-account-tester-two'],
-    ['demo-account-tester-two', 'demo-account-manager'],
+    ['demo-account-tester-one', 'demo-account-admin'],
+    ['demo-account-admin', 'demo-account-manager'],
+    ['demo-account-tester-two', 'demo-account-admin'],
+    ['demo-account-admin', 'demo-account-secretariat'],
     ['demo-account-manager', 'demo-account-secretariat'],
     ['demo-account-secretariat', 'demo-account-hr'],
     ['demo-account-hr', 'demo-account-student'],
     ['demo-account-student', 'demo-account-accountant'],
+    ['demo-account-accountant', 'demo-account-admin'],
   ];
   const accountById = new Map(DEMO_TEST_ACCOUNTS.map((account) => [account.id, account]));
   const now = Date.now();
@@ -841,7 +844,7 @@ export function createDemoMessageSeed(tasks) {
     'Am găsit o diferență față de plan.',
   ];
 
-  return Array.from({ length: 20 }, (_, index) => {
+  return Array.from({ length: count }, (_, index) => {
     const task = selectableTasks[(index * 37) % selectableTasks.length];
     const subTask = (task.subTasks || []).find((item) => typeof item !== 'string');
     const [senderId, recipientId] = accountPairs[index % accountPairs.length];
@@ -870,7 +873,7 @@ export function createDemoMessageSeed(tasks) {
           : !!item.completed,
       };
     });
-    const createdAt = new Date(now - (19 - index) * 86400000 - index * 3600000).toISOString();
+    const createdAt = new Date(now - (count - index) * 86400000 - index * 3600000).toISOString();
     return {
       id: `demo-message-${index + 1}`,
       senderId,
@@ -1022,4 +1025,301 @@ export function createDemoWorkspaceData(userId) {
     platformSuperAdmins: [],
     workspaceAccessRequests: [],
   };
+}
+
+/**
+ * Set demonstrativ complet: ~100 taskuri pentru fiecare dintre cele 10 zone.
+ * Include taskuri vechi/noi, repetitive/nerepetitive, modificate, cu și fără
+ * avertismente (întârziate), finalizate/nefinalizate, venituri și cheltuieli
+ * în zona Buget, plus valori efective pentru analiza progresului.
+ */
+export function createDemoSeedTasks() {
+  const categorySeeds = [
+    {
+      id: '1',
+      name: 'Serviciu',
+      titles: ['Raport săptămânal', 'Ședință de proiect', 'Revizuire documente', 'Planificare sprint', 'Centralizare rezultate'],
+      subtaskTitles: ['Planificare', 'Executare sarcini', 'Verificare rezultat'],
+      kind: 'work_activity',
+      location: 'Birou',
+    },
+    {
+      id: '2',
+      name: 'Locuință',
+      titles: ['Curățenie generală', 'Organizare birou', 'Gătit pentru familie', 'Întreținere baie', 'Spălat rufe'],
+      subtaskTitles: ['Pregătire', 'Execuție', 'Aranjare finală'],
+      kind: 'home_activity',
+      location: 'Apartament',
+    },
+    {
+      id: '3',
+      name: 'Sănătate',
+      titles: ['Antrenament forță', 'Plimbare zilnică', 'Ședință fitness', 'Rutina dimineții', 'Recuperare musculară'],
+      subtaskTitles: ['Încălzire', 'Exerciții principale', 'Răcire'],
+      kind: 'gym',
+      location: 'Sală de sport',
+    },
+    {
+      id: '4',
+      name: 'Dezvoltare personală',
+      titles: ['Citire carte', 'Pregătire curs', 'Lucru seminar', 'Recapitulare notițe', 'Exercițiu practic'],
+      subtaskTitles: ['Citire', 'Notițe', 'Exerciții'],
+      kind: 'reading',
+      location: 'Bibliotecă',
+    },
+    {
+      id: '5',
+      name: 'Cumpărături',
+      titles: ['Cumpărături alimentare', 'Cumpărături săptămânale', 'Aprovizionare casă', 'Produse igienă', 'Fructe și legume'],
+      subtaskTitles: ['Lista de produse', 'Cumpărare', 'Organizare acasă'],
+      kind: 'shopping',
+      location: 'Supermarket',
+    },
+    {
+      id: '6',
+      name: 'Concedii',
+      titles: ['Excursie de o zi', 'Călătorie în oraș', 'Vizită muzeu', 'Drumeție montană', 'Weekend la mare'],
+      subtaskTitles: ['Plecare', 'Vizitare', 'Întoarcere'],
+      kind: 'vacation_plan',
+      location: 'Destinație',
+    },
+    {
+      id: '7',
+      name: 'Aniversări',
+      titles: ['Cadou aniversare', 'Decorarea casei', 'Reuniune familie', 'Organizare petrecere', 'Felicitări personalizate'],
+      subtaskTitles: ['Pregătire', 'Achiziție sau decor', 'Finalizare'],
+      kind: 'birthday',
+      location: 'Acasă',
+    },
+    {
+      id: '8',
+      name: 'Buget',
+      titles: ['Venit lunar', 'Cheltuieli gospodărie', 'Facturi utilități', 'Economii planificate', 'Buget personal'],
+      subtaskTitles: ['Înregistrare sumă', 'Verificare categorie', 'Confirmare'],
+      kind: 'income',
+      location: 'Online',
+    },
+    {
+      id: '9',
+      name: 'Mașini',
+      titles: ['Revizie auto', 'Asigurare RCA', 'Schimb cauciucuri', 'Alimentare combustibil', 'Spălare auto'],
+      subtaskTitles: ['Programare', 'Intervenție', 'Verificare finală'],
+      kind: 'car_service',
+      location: 'Service auto',
+    },
+    {
+      id: '10',
+      name: 'Taskuri între conturi',
+      titles: ['Trimite task colegului', 'Preluare sarcină partajată', 'Confirmare activitate', 'Verificare task primit', 'Finalizare task comun'],
+      subtaskTitles: ['Inițiere', 'Executare comună', 'Confirmare'],
+      kind: 'work_activity',
+      location: 'Online',
+    },
+  ];
+
+  const incomeTypes = ['salary', 'donation', 'freelance', 'investment', 'gift', 'other_income'];
+  const expenseTypes = ['bill', 'food', 'cleaning', 'car', 'rent', 'health', 'education', 'clothing', 'other_expense'];
+  const priorities = ['low', 'medium', 'high'];
+  const accountIds = DEMO_TEST_ACCOUNTS.map((account) => account.id);
+  const tasks = [];
+  const now = new Date();
+
+  const buildMetricValues = (categoryId, index, subIndex) => {
+    const duration = 15 + ((index * 7 + subIndex * 9) % 105);
+    if (categoryId === '3') {
+      return { duration_minutes: duration, reps: 10 + ((index + subIndex) % 40), rating: 3 + (index % 3) };
+    }
+    if (categoryId === '4') {
+      return { study_minutes: 40 + ((index * 3 + subIndex * 5) % 90), pages_read: 15 + ((index + subIndex) % 60), rating: 3 + (index % 3) };
+    }
+    if (categoryId === '5') {
+      return { duration_minutes: duration, items_count: 3 + ((index + subIndex) % 10), total_cost: 20 + ((index * 5 + subIndex * 3) % 200) };
+    }
+    if (categoryId === '6') {
+      return { duration_minutes: duration, rating: 3 + (index % 3), total_cost: 50 + ((index + subIndex) % 400) };
+    }
+    if (categoryId === '7') {
+      return { quantity: 1 + ((index + subIndex) % 4), actual_cost: 25 + ((index * 7 + subIndex * 3) % 250) };
+    }
+    if (categoryId === '9') {
+      return { duration_minutes: duration, total_cost: 30 + ((index * 11 + subIndex * 7) % 600) };
+    }
+    return { duration_minutes: duration, tasks_completed: 2 + ((index + subIndex) % 8), rating: 3 + (index % 3) };
+  };
+
+  categorySeeds.forEach((category, categoryIndex) => {
+    for (let index = 0; index < 100; index += 1) {
+      const dayOffset = 30 - Math.floor(index * 4) - (categoryIndex % 3);
+      const baseDate = new Date(now);
+      baseDate.setDate(baseDate.getDate() + dayOffset);
+      baseDate.setHours(8 + (index % 9), (index * 7) % 60, 0, 0);
+      const startDate = new Date(baseDate);
+      const endDate = new Date(baseDate);
+      endDate.setHours(baseDate.getHours() + 2 + (index % 4));
+      const isFuture = dayOffset > 0;
+      const isPast = dayOffset < 0;
+      const completed = isPast && index % 5 !== 0;
+      const overdue = isPast && !completed && index % 3 === 0;
+      const recurring = index % 3 === 0;
+      const modified = index % 5 === 1;
+      const titleBase = category.titles[index % category.titles.length];
+      const pairIndex = Math.floor(index / 2);
+      const taskId = `demo-task-${category.id}-${index + 1}`;
+      const isBudget = category.id === '8';
+      const budgetKind = index % 2 === 0 ? 'income' : 'expense';
+      const amount = isBudget ? 100 + ((index * 37) % 1800) : null;
+
+      let subTasks;
+      if (isBudget) {
+        const itemCount = 1 + (index % 3);
+        subTasks = Array.from({ length: itemCount }, (_, subIndex) => {
+          const subKind = index % 4 === 0 ? 'income' : 'expense';
+          const itemAmount = 30 + ((index * 23 + subIndex * 41) % 900);
+          const typePool = subKind === 'income' ? incomeTypes : expenseTypes;
+          return {
+            id: `${taskId}-sub-${subIndex + 1}`,
+            title: subKind === 'income' ? 'Venit înregistrat' : 'Cheltuială înregistrată',
+            completed: completed || subIndex < (index % 3),
+            completedAt: completed ? endDate.toISOString() : null,
+            startsAt: startDate.toISOString(),
+            endsAt: endDate.toISOString(),
+            recurrence: recurring ? 'weekly' : 'none',
+            recurrenceDates: [],
+            recurrenceIndex: recurring ? index % 4 : 0,
+            recurrenceSeriesId: recurring ? `demo-series-${category.id}-${pairIndex}` : null,
+            kind: subKind,
+            details: `${category.name}: înregistrare ${subKind === 'income' ? 'venit' : 'cheltuială'} demonstrativă.`,
+            metricValues: {},
+            domainDetails: {
+              budgetKind: subKind,
+              amount: itemAmount,
+              incomeType: subKind === 'income' ? typePool[subIndex % typePool.length] : null,
+              expenseType: subKind === 'expense' ? typePool[subIndex % typePool.length] : null,
+              financialItems: [
+                {
+                  id: `${taskId}-item-${subIndex + 1}`,
+                  amount: itemAmount,
+                  label: subKind === 'income'
+                    ? `Venit ${index + 1}.${subIndex + 1}`
+                    : `Cheltuială ${index + 1}.${subIndex + 1}`,
+                  type: typePool[subIndex % typePool.length],
+                },
+              ],
+            },
+          };
+        });
+      } else {
+        const subCount = 2 + (index % 3);
+        subTasks = Array.from({ length: subCount }, (_, subIndex) => {
+          const metricValues = buildMetricValues(category.id, index, subIndex);
+          const subCompleted = completed || subIndex < Math.max(0, (index % 4) - 1);
+          return {
+            id: `${taskId}-sub-${subIndex + 1}`,
+            title: category.subtaskTitles[subIndex % category.subtaskTitles.length],
+            completed: subCompleted,
+            completedAt: subCompleted ? endDate.toISOString() : null,
+            startsAt: startDate.toISOString(),
+            endsAt: endDate.toISOString(),
+            recurrence: recurring ? 'weekly' : 'none',
+            recurrenceDates: [],
+            recurrenceIndex: recurring ? index % 4 : 0,
+            recurrenceSeriesId: recurring ? `demo-series-${category.id}-${pairIndex}` : null,
+            kind: category.kind,
+            details: `${category.name}: subtask demonstrativ ${index + 1}.${subIndex + 1}.`,
+            metricValues,
+            actualMetricValues: subCompleted
+              ? Object.fromEntries(Object.entries(metricValues).map(([key, value]) => [
+                key,
+                typeof value === 'number' && key !== 'rating'
+                  ? Math.max(1, value + ((index + subIndex) % 7) - 3)
+                  : value,
+              ]))
+              : {},
+            domainDetails: {
+              location: category.location,
+              ...(category.id === '4' ? { bookTitle: `Carte demo ${index + 1}`, totalPages: 120 + (index % 180) } : {}),
+              ...(category.id === '7' ? { giftName: `Cadou demo ${index + 1}`, giftStore: 'Magazin demo', gifts: [{ name: `Cadou demo ${index + 1}`, store: 'Magazin demo', plannedPrice: 50 + (index % 200), actualPrice: 55 + (index % 210) }] } : {}),
+              ...(category.id === '9' ? { fuelName: 'Benzină', serviceName: 'Service demo', insuranceName: 'RCA demo' } : {}),
+              ...(category.id === '10' ? { recipientName: accountIds[(index + 1) % accountIds.length], note: 'Task partajat între conturi demo.' } : {}),
+            },
+          };
+        });
+      }
+
+      const taskDomainDetails = {
+        notificationMethods: index % 4 === 0 ? ['device', 'email'] : ['device'],
+        dailyReminderTime: ['08:30', '12:00', '18:00', '20:00'][index % 4],
+        timezone: 'Europe/Bucharest',
+        location: category.location,
+        ...(isBudget
+          ? {
+            budgetKind,
+            amount,
+            budgetAmount: 1500 + ((index * 13) % 2500),
+            budgetStart: startDate.toISOString().slice(0, 10),
+            budgetEnd: endDate.toISOString().slice(0, 10),
+            incomeType: budgetKind === 'income' ? incomeTypes[index % incomeTypes.length] : null,
+            expenseType: budgetKind === 'expense' ? expenseTypes[index % expenseTypes.length] : null,
+          }
+          : {}),
+      };
+
+      const createdAt = new Date(startDate);
+      createdAt.setDate(createdAt.getDate() - 1);
+      const updatedAt = modified
+        ? new Date(baseDate.getTime() + 3600000)
+        : new Date(createdAt);
+
+      tasks.push({
+        id: taskId,
+        title: `${titleBase}${recurring ? ` · seria ${(index % 5) + 1}` : ''}`,
+        description: `${category.name}: scenariu demonstrativ ${index + 1} (${dayOffset < 0 ? 'trecut' : 'viitor'}), ${recurring ? 'repetitiv' : 'nerepetitiv'}${modified ? ', modificat' : ''}.`,
+        priority: priorities[index % priorities.length],
+        categoryId: category.id,
+        completed,
+        completedAt: completed ? endDate.toISOString() : null,
+        startsAt: startDate.toISOString(),
+        endsAt: endDate.toISOString(),
+        dueDate: endDate.toISOString(),
+        createdAt: createdAt.toISOString(),
+        updatedAt: updatedAt.toISOString(),
+        hasReminder: index % 4 === 0,
+        reminderAt: index % 4 === 0 ? new Date(startDate.getTime() + 3600000).toISOString() : null,
+        reminderRecurrence: 'none',
+        dailyReminderEnabled: !completed,
+        dailyReminderTime: ['08:30', '12:00', '18:00', '20:00'][index % 4],
+        taskRecurrence: recurring ? 'weekly' : 'none',
+        taskRecurrenceInterval: recurring ? 1 : null,
+        taskRecurrenceDates: [],
+        recurrenceAnchorAt: recurring ? startDate.toISOString() : null,
+        recurrenceIndex: recurring ? index % 4 : 0,
+        recurrenceSeriesId: recurring ? `demo-series-${category.id}-${pairIndex}` : null,
+        recurrenceStopped: recurring && index % 10 === 0,
+        taskRecurrenceCount: recurring ? 4 : 1,
+        recurrenceUntil: null,
+        subTasks,
+        attachments: [],
+        location: category.location,
+        domainDetails: taskDomainDetails,
+        visibility: 'personal',
+        assignedMemberIds: [],
+        targetDepartmentIds: [],
+        sharedWithUserIds: category.id === '10' ? [accountIds[(index + 1) % accountIds.length]] : [],
+        actualMetricValues: completed
+          ? { duration_minutes: 25 + ((index * 9) % 170), tasks_completed: subTasks.filter((item) => item.completed).length, rating: 3 + (index % 3) }
+          : {},
+        completionReview: completed
+          ? {
+            rating: 3 + (index % 3),
+            note: index % 2 === 0 ? 'Finalizat conform planului.' : 'Finalizat cu mici diferențe față de plan.',
+          }
+          : null,
+        warning: overdue,
+        isOverdue: overdue,
+        isFuture,
+      });
+    }
+  });
+
+  return tasks;
 }

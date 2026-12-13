@@ -45,6 +45,38 @@ export function extractBudgetEntries(tasks, categories) {
     (task.subTasks || []).forEach((st) => {
       if (typeof st === 'string') return;
       const dd = st.domainDetails || {};
+      const items = Array.isArray(dd.financialItems) ? dd.financialItems : [];
+      const date = st.completedAt || st.startsAt || task.dueDate || task.createdAt;
+
+      if (items.length) {
+        items.forEach((item, index) => {
+          const amount = Number(item?.amount || 0);
+          if (!(amount > 0)) return;
+          const entry = {
+            id: `${st.id}-item-${index}`,
+            taskId: task.id,
+            taskTitle: task.title,
+            label: item.label || st.title,
+            amount,
+            date,
+          };
+          const isIncome = dd.budgetKind === 'income' || st.kind === 'income';
+          if (isIncome) {
+            incomes.push({
+              ...entry,
+              type: item.type || dd.incomeType || 'other_income',
+              completed: !!st.completed,
+            });
+          } else {
+            expenses.push({
+              ...entry,
+              type: item.type || dd.expenseType || 'other_expense',
+              completed: !!st.completed,
+            });
+          }
+        });
+        return;
+      }
 
       if (st.kind === 'income' || dd.budgetKind === 'income') {
         const amount = Number(dd.amount || dd.incomeAmount || 0);
@@ -56,7 +88,7 @@ export function extractBudgetEntries(tasks, categories) {
             label: st.title,
             amount,
             type: dd.incomeType || 'other_income',
-            date: st.completedAt || st.startsAt || task.dueDate || task.createdAt,
+            date,
             completed: !!st.completed,
           });
         }
@@ -72,7 +104,7 @@ export function extractBudgetEntries(tasks, categories) {
             label: st.title,
             amount,
             type: dd.expenseType || 'other_expense',
-            date: st.completedAt || st.startsAt || task.dueDate || task.createdAt,
+            date,
             completed: !!st.completed,
           });
         }

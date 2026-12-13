@@ -12,13 +12,17 @@ import {
 import {
   DEFAULT_CATEGORIES,
   getCachedData,
+  getCacheRevision,
   getPendingChanges,
   queueChange,
   saveCachedData,
 } from '../utils/storage';
 import {
   createDemoWorkspaceData,
+  createDemoSeedTasks,
+  createDemoMessageSeed,
 } from '../utils/demoTasks';
+import { createFullDemoData, createDemoMessages } from '../utils/demoData';
 import {
   createNextSubTaskOccurrence,
   createNextTaskOccurrence,
@@ -35,6 +39,7 @@ import {
   cancelTaskNotifications,
   requestNotificationPermission,
   refreshTaskNotifications,
+  getDailyReminderConfig,
 } from '../services/notifications';
 import {
   getHealthExerciseMetricKey,
@@ -138,76 +143,84 @@ function mergeDemoSeedItems(currentItems, seededItems, getKey) {
   return mergedItems;
 }
 
+const DEMO_DATA_VERSION = 18;
+const DEMO_MESSAGE_TARGET = 100;
+
+function mergeDefaultCategories(currentCategories) {
+  const current = Array.isArray(currentCategories) ? currentCategories : [];
+  const defaultsById = new Map(DEFAULT_CATEGORIES.map((category) => [category.id, category]));
+  const merged = current.map((category) => {
+    const preset = defaultsById.get(category.id);
+    return preset ? { ...category, ...preset } : category;
+  });
+  DEFAULT_CATEGORIES.forEach((category) => {
+    if (!merged.some((item) => item.id === category.id)) {
+      merged.push({ ...category });
+    }
+  });
+  return merged;
+}
+
 function seedDemoData(data, userId) {
   const currentVersion = Number(data.demoDataVersion) || 0;
-  if (currentVersion >= 14) {
-    data.tasks = [];
-    data.demoMessages = [];
-    data.activityEntries = [];
-    data.categories = mergeDemoSeedItems(
-      Array.isArray(data.categories) ? data.categories : [],
-      DEFAULT_CATEGORIES,
-      (category) => category.id,
-    );
-    data.demoDataVersion = 15;
+  data.categories = mergeDefaultCategories(data.categories);
+
+  if (currentVersion >= DEMO_DATA_VERSION) {
     return;
   }
 
+  const seededTasks = createDemoSeedTasks();
+  const seedIds = new Set(seededTasks.map((task) => task.id));
+  data.tasks = (Array.isArray(data.tasks) ? data.tasks : []).filter((task) =>
+    seedIds.has(task.id)
+    || !String(task.recurrenceSeriesId || task.id || '').startsWith('demo-series-')
+  );
+  data.tasks = mergeDemoSeedItems(
+    data.tasks,
+    seededTasks,
+    (task) => task.id,
+  );
+  data.demoMessages = mergeDemoSeedItems(
+    Array.isArray(data.demoMessages) ? data.demoMessages : [],
+    createDemoMessageSeed(seededTasks, DEMO_MESSAGE_TARGET),
+    (message) => message.id,
+  );
+  data.activityEntries = Array.isArray(data.activityEntries) ? data.activityEntries : [];
+
   const workspaceData = createDemoWorkspaceData(userId);
-  if (currentVersion === 0) {
-    data.categories = DEFAULT_CATEGORIES;
-    data.tasks = [];
-    data.activityEntries = [];
-    data.demoMessages = [];
-    Object.assign(data, workspaceData);
-  } else {
-    data.categories = mergeDemoSeedItems(
-      data.categories?.length ? data.categories : [],
-      DEFAULT_CATEGORIES,
-      (category) => category.id,
-    );
-    data.tasks = [];
-    data.demoMessages = [];
-    data.activityEntries = [];
-    data.organizations = mergeDemoSeedItems(
-      data.organizations,
-      workspaceData.organizations,
-      (organization) => organization.id,
-    );
-    data.organizationMemberships = mergeDemoSeedItems(
-      data.organizationMemberships,
-      workspaceData.organizationMemberships,
-      (membership) => `${membership.organizationId}:${membership.userId}`,
-    );
-    data.departments = mergeDemoSeedItems(
-      data.departments,
-      workspaceData.departments,
-      (department) => department.id,
-    );
-    data.departmentMemberships = mergeDemoSeedItems(
-      data.departmentMemberships,
-      workspaceData.departmentMemberships,
-      (membership) => `${membership.departmentId}:${membership.userId}`,
-    );
-    data.organizationMembers = mergeDemoSeedItems(
-      data.organizationMembers,
-      workspaceData.organizationMembers,
-      (member) => member.userId,
-    );
-    data.departmentTasks = [];
-    data.organizations = [];
-    data.organizationMemberships = [];
-    data.departments = [];
-    data.departmentMemberships = [];
-    data.organizationMembers = [];
-    data.taskChangeRequests = [];
-    data.organizationAuditLogs = [];
-    data.workspaceAccessRequests = [];
-  }
-  data.demoDataVersion = 15;
+  data.organizations = mergeDemoSeedItems(
+    data.organizations,
+    workspaceData.organizations,
+    (organization) => organization.id,
+  );
+  data.organizationMemberships = mergeDemoSeedItems(
+    data.organizationMemberships,
+    workspaceData.organizationMemberships,
+    (membership) => `${membership.organizationId}:${membership.userId}`,
+  );
+  data.departments = mergeDemoSeedItems(
+    data.departments,
+    workspaceData.departments,
+    (department) => department.id,
+  );
+  data.departmentMemberships = mergeDemoSeedItems(
+    data.departmentMemberships,
+    workspaceData.departmentMemberships,
+    (membership) => `${membership.departmentId}:${membership.userId}`,
+  );
+  data.organizationMembers = mergeDemoSeedItems(
+    data.organizationMembers,
+    workspaceData.organizationMembers,
+    (member) => member.userId,
+  );
+  data.departmentTasks = Array.isArray(data.departmentTasks) ? data.departmentTasks : [];
+  data.taskChangeRequests = Array.isArray(data.taskChangeRequests) ? data.taskChangeRequests : [];
+  data.organizationAuditLogs = Array.isArray(data.organizationAuditLogs) ? data.organizationAuditLogs : [];
+  data.workspaceAccessRequests = Array.isArray(data.workspaceAccessRequests) ? data.workspaceAccessRequests : [];
+
+  data.demoDataVersion = DEMO_DATA_VERSION;
   data.demoProgressDataVersion = 2;
   data.demoAnalyticsDataVersion = 3;
-  data.demoMessages = [];
 }
 
 function hasScheduledSubTaskReminder(task) {
@@ -224,9 +237,7 @@ function hasScheduledSubTaskReminder(task) {
 
 function taskUsesDeviceNotifications(task) {
   const methods = task.domainDetails?.notificationMethods || ['device'];
-  return methods.some((method) =>
-    ['device', 'vibrate', 'phone', 'email'].includes(method),
-  );
+  return methods.some((method) => ['device', 'vibrate'].includes(method));
 }
 
 const COMPLETION_METRIC_LABELS = {
@@ -260,11 +271,18 @@ const COMPLETION_METRIC_LABELS = {
 const CATEGORY_COMPLETION_METRICS = {
   sanatate: ['reps', 'rounds', 'duration_minutes'],
   munca: ['duration_minutes'],
+  serviciu: ['duration_minutes'],
   calatorii: ['duration_minutes', 'rating', 'total_cost'],
+  concedii: ['duration_minutes', 'rating', 'total_cost'],
   cumparaturi: ['total_cost', 'items_count'],
   casa: ['duration_minutes'],
+  locuinta: ['duration_minutes', 'total_cost'],
   studiu: ['pages_read', 'study_minutes', 'rating'],
+  dezvoltarepersonala: ['pages_read', 'study_minutes', 'rating'],
   sarbatori: ['actual_cost', 'quantity'],
+  aniversari: ['actual_cost', 'quantity'],
+  buget: ['actual_amount', 'amount'],
+  masini: ['amount', 'total_cost'],
 };
 
 function normalizeCompletionCategory(value) {
@@ -409,13 +427,13 @@ function getPlannedCompletionMetrics(categoryName, subTask) {
     else if (hasCompletePrices) plannedMetrics.total_cost = itemTotal;
   }
 
-  if (category === 'studiu') {
+  if (category === 'dezvoltarepersonala' || category === 'studiu') {
     addNumber('pages_read', domainDetails.pagesRead);
     addNumber('total_pages', domainDetails.totalPages);
     addNumber('study_minutes', domainDetails.studyMinutes);
   }
 
-  if (category === 'sarbatori') addNumber('actual_cost', domainDetails.giftPrice);
+  if (category === 'aniversari' || category === 'sarbatori') addNumber('actual_cost', domainDetails.giftPrice);
 
   if (subTask?.kind === 'medication' && category === 'sanatate') {
     const dosesPerDay = normalizeMedicationPlans(subTask.medication)
@@ -546,6 +564,7 @@ export const TaskProvider = ({ children }) => {
   const currentUserId = state.user?.id;
   const currentUserIdRef = useRef(currentUserId);
   const supportSessionRef = useRef(state.supportSession);
+  const lastCacheRevisionRef = useRef(undefined);
   const supportAdminRef = useRef(null);
   const taskCreateRef = useRef(null);
   const departmentTaskMutationRef = useRef(null);
@@ -566,6 +585,9 @@ export const TaskProvider = ({ children }) => {
     let active = true;
     const reloadDemoCache = async () => {
       if (!active || !state.user?.isDemo) return;
+      const revision = await getCacheRevision(currentUserId);
+      if (revision !== null && revision === lastCacheRevisionRef.current) return;
+      lastCacheRevisionRef.current = revision;
       const cached = await getCachedData(currentUserId);
       dispatch({ type: ACTIONS.SET_DATA, payload: cached });
     };
@@ -820,6 +842,7 @@ export const TaskProvider = ({ children }) => {
       task.dueDate
       || (task.hasReminder && task.reminderAt)
       || hasSubTaskReminder
+      || Boolean(getDailyReminderConfig(task))
     )) {
       requestNotificationPermission().then((granted) => {
         if (granted) return scheduleTaskNotification(task);
@@ -842,6 +865,7 @@ export const TaskProvider = ({ children }) => {
         task.dueDate
         || (task.hasReminder && task.reminderAt)
         || hasSubTaskReminder
+        || Boolean(getDailyReminderConfig(task))
       )) {
         return requestNotificationPermission().then((granted) => {
           if (granted) return scheduleTaskNotification(task);
@@ -1300,6 +1324,7 @@ export const TaskProvider = ({ children }) => {
       record.dueDate
       || (record.hasReminder && record.reminderAt)
       || hasSubTaskReminder
+      || Boolean(getDailyReminderConfig(record))
     )) {
       requestNotificationPermission().then((granted) => {
         if (granted) return scheduleTaskNotification(record);
@@ -1391,6 +1416,11 @@ export const TaskProvider = ({ children }) => {
         recurring[0]);
         const scheduledAt = new Date(latest.startsAt || latest.dueDate);
         if (Number.isNaN(scheduledAt.getTime())) continue;
+        // Seriile abandonate nu se mai „recuperează” automat: altfel, după o
+        // perioadă lungă de inactivitate (sau la date demo vechi), aplicația ar
+        // genera sute de apariții retroactive dintr-o dată.
+        const daysBehind = (now.getTime() - scheduledAt.getTime()) / 86400000;
+        if (daysBehind > 14) continue;
         const nextOccurrence = createNextTaskOccurrence(latest);
         const nextReminderAt = nextOccurrence?.reminderAt
           ? new Date(nextOccurrence.reminderAt)

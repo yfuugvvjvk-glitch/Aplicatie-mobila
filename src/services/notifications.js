@@ -47,6 +47,50 @@ function getLocalNotificationOptions(task) {
   };
 }
 
+const DAILY_REMINDER_MAX_DAYS = 30;
+
+function parseReminderTime(value) {
+  const match = String(value || '').match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (!match) return { hour: 18, minute: 0 };
+  return { hour: Number(match[1]), minute: Number(match[2]) };
+}
+
+/**
+ * Reminderul zilnic rulează în fereastra taskului:
+ *  - cu dată de început și termen: de la început până la termen;
+ *  - doar cu dată de început: 30 de zile de la început;
+ *  - doar cu termen: de azi până la termen (taskurile fără dată de început
+ *    se leagă automat de reminderul zilnic până la scadență).
+ */
+export function getDailyReminderConfig(task) {
+  if (!task || task.completed) return null;
+  if (task.dailyReminderEnabled === false) return null;
+
+  const methods = task.domainDetails?.notificationMethods || ['device'];
+  const usesDevice = methods.includes('device') || methods.includes('vibrate');
+  if (!usesDevice) return null;
+
+  const startSource = task.startsAt || task.reminderWindowStart || null;
+  const endSource = task.dueDate || task.endsAt || task.reminderWindowEnd || null;
+  if (!startSource && !endSource) return null;
+
+  const now = new Date();
+  const start = startSource ? new Date(startSource) : new Date(now);
+  const end = endSource ? new Date(endSource) : null;
+  if (Number.isNaN(start.getTime())) return null;
+  if (end && Number.isNaN(end.getTime())) return null;
+
+  const windowStart = start;
+  const windowEnd = end || new Date(start.getTime() + DAILY_REMINDER_MAX_DAYS * 86400000);
+  if (windowEnd < now) return null;
+
+  const { hour, minute } = parseReminderTime(
+    task.dailyReminderTime || task.domainDetails?.dailyReminderTime,
+  );
+
+  return { start: windowStart, end: windowEnd, hour, minute, methods };
+}
+
 function showWebNotification(title, body) {
   new Notification(title, { body, icon: '/icon-192.png' });
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -219,6 +263,59 @@ async function scheduleAutomaticDeadlineNotification(task, options) {
   return notificationId;
 }
 
+async function scheduleDailyReminderNotifications(task, options) {
+  const config = getDailyReminderConfig(task);
+  if (!config || !options.shouldSchedule) return [];
+
+  const hasPermission = await requestNotificationPermission();
+  if (!hasPermission) return [];
+  await ensureAndroidNotificationChannel(options.channelId, options.vibrate, options.sound);
+
+  const scheduledIds = [];
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const cursor = new Date(Math.max(config.start.getTime(), today.getTime()));
+  let scheduledDays = 0;
+
+  while (cursor <= config.end && scheduledDays < DAILY_REMINDER_MAX_DAYS) {
+    const notifyAt = new Date(cursor);
+    notifyAt.setHours(config.hour, config.minute, 0, 0);
+    const dateKey = `${notifyAt.getFullYear()}-${notifyAt.getMonth() + 1}-${notifyAt.getDate()}`;
+    if (notifyAt > now) {
+      const timeLabel = `${String(config.hour).padStart(2, '0')}:${String(config.minute).padStart(2, '0')}`;
+      const body = `Taskul „${task.title}” trebuie finalizat până la ora ${timeLabel}.`;
+      if (Platform.OS === 'web') {
+        if ('Notification' in window && Notification.permission === 'granted') {
+          const key = `${task.id}:daily:${dateKey}`;
+          scheduledIds.push(
+            scheduleWebNotificationAt(key, notifyAt, `🔔 Reminder zilnic: ${task.title}`, body),
+          );
+        }
+      } else if (Notifications) {
+        const notificationId = await Notifications.scheduleNotificationAsync({
+          content: {
+            title: `🔔 Reminder zilnic: ${task.title}`,
+            body,
+            sound: options.sound,
+            priority: Notifications.AndroidNotificationPriority.HIGH,
+            data: { taskId: task.id, dailyReminder: true, dateKey },
+          },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: notifyAt,
+            channelId: options.channelId,
+          },
+        });
+        scheduledIds.push(notificationId);
+      }
+    }
+    scheduledDays += 1;
+    cursor.setDate(cursor.getDate() + 1);
+  }
+
+  return scheduledIds;
+}
+
 // Setează cum arată notificarea când aplicația e în prim-plan
 if (Notifications) {
   Notifications.setNotificationHandler({
@@ -271,10 +368,15 @@ export async function scheduleTaskNotification(task) {
   const notificationOptions = getLocalNotificationOptions(task);
   const deadlineNotificationId = await scheduleAutomaticDeadlineNotification(task, notificationOptions);
   const subTaskNotificationIds = await scheduleSubTaskNotifications(task, notificationOptions);
+  const dailyNotificationIds = await scheduleDailyReminderNotifications(task, notificationOptions);
   if (task.reminderAt && task.hasReminder) {
     const exactNotifyAt = new Date(task.reminderAt);
-    if (exactNotifyAt <= new Date()) return subTaskNotificationIds[0] || deadlineNotificationId;
-    if (!notificationOptions.shouldSchedule) return subTaskNotificationIds[0] || deadlineNotificationId;
+    if (exactNotifyAt <= new Date()) {
+      return subTaskNotificationIds[0] || dailyNotificationIds[0] || deadlineNotificationId;
+    }
+    if (!notificationOptions.shouldSchedule) {
+      return subTaskNotificationIds[0] || dailyNotificationIds[0] || deadlineNotificationId;
+    }
     if (Platform.OS === 'web') {
       const key = `${task.id}:parent`;
       const scheduleExactNotification = () => {
@@ -320,7 +422,7 @@ export async function scheduleTaskNotification(task) {
       return notificationId;
     }
   }
-  return subTaskNotificationIds[0] || deadlineNotificationId;
+  return subTaskNotificationIds[0] || dailyNotificationIds[0] || deadlineNotificationId;
 }
 
 export async function refreshTaskNotifications(tasks) {
@@ -335,7 +437,11 @@ export async function refreshTaskNotifications(tasks) {
           )
           : item.startsAt),
     );
-    if ((!task.reminderAt || !task.hasReminder) && !hasSubTaskReminder && !task.dueDate) continue;
+    const hasDailyReminder = Boolean(getDailyReminderConfig(task));
+    if ((!task.reminderAt || !task.hasReminder)
+      && !hasSubTaskReminder
+      && !hasDailyReminder
+      && !task.dueDate) continue;
     await cancelTaskNotifications(task.id);
     await scheduleTaskNotification(task);
   }
