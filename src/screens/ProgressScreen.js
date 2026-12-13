@@ -49,6 +49,14 @@ function normalize(value) {
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
+// Elimină sufixele numerice și prefixele de serie din titluri
+function normalizeTitle(title) {
+  return String(title || '')
+    .replace(/\s*[-·]\s*(seria|exemplul|nr\.?|apariția|repetarea|varianta)\s+\d+\s*$/i, '')
+    .replace(/\s*\(\s*repetarea\s+\d+\s*\)\s*$/i, '')
+    .replace(/\s*\(\s*\d+\s*\)\s*$/i, '')
+    .trim();
+}
 function formatDate(isoString) {
   if (!isoString) return '—';
   return new Date(isoString).toLocaleDateString('ro-RO', {
@@ -115,28 +123,43 @@ function buildProgressConclusion(occurrences) {
 }
 
 // ─── Componentă linie progres ─────────────────────────────────────────────────
-function ProgressLine({ occurrences, color }) {
+function ProgressLine({ occurrences, color, onDotPress }) {
   const conclusion = buildProgressConclusion(occurrences);
   const sorted = [...occurrences].sort((a, b) => new Date(getTaskDate(a)) - new Date(getTaskDate(b)));
 
   return (
     <View style={[styles.progressLine, { borderLeftColor: color || '#4A6CF7' }]}>
-      {/* Puncte pe linie */}
+      {/* Linie grafică cu puncte clicabile */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.progressDots}>
-        {sorted.map((o, i) => (
-          <View key={o.id || i} style={styles.progressDotWrap}>
-            <View style={[
-              styles.progressDot,
-              { backgroundColor: o.completed ? (color || '#4A6CF7') : '#D0D8F0' },
-            ]} />
-            <Text style={styles.progressDotDate} numberOfLines={1}>
-              {formatDate(getTaskDate(o))}
-            </Text>
-            <Text style={styles.progressDotStatus}>
-              {o.completed ? '✅' : '⏳'}
-            </Text>
-          </View>
-        ))}
+        <View style={styles.progressDotsInner}>
+          {/* Linie orizontală de conectare */}
+          <View style={[styles.progressConnector, { backgroundColor: (color || '#4A6CF7') + '40' }]} />
+          {sorted.map((o, i) => {
+            const isCompleted = !!o.completed;
+            const dotColor = isCompleted ? (color || '#4A6CF7') : '#D0D8F0';
+            return (
+              <TouchableOpacity
+                key={o.id || i}
+                style={styles.progressDotWrap}
+                onPress={() => onDotPress && onDotPress(o)}
+                accessibilityRole="button"
+                accessibilityLabel={`Apariție din ${formatDate(getTaskDate(o))}`}
+              >
+                <View style={[styles.progressDot, { backgroundColor: dotColor, borderColor: color || '#4A6CF7' }]} />
+                <Text style={[styles.progressDotDate, { color: isCompleted ? '#5A6A9A' : '#C0C8D8' }]} numberOfLines={1}>
+                  {new Date(getTaskDate(o)).toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' })}
+                </Text>
+                <Text style={styles.progressDotStatus}>
+                  {isCompleted ? '✅' : '⏳'}
+                </Text>
+                {/* Sursa task-ului dacă e cross-task */}
+                {o.taskTitle && o.taskTitle !== o.title && (
+                  <Text style={styles.progressDotSource} numberOfLines={1}>📋 {o.taskTitle}</Text>
+                )}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
       </ScrollView>
 
       {/* Concluzie */}
@@ -149,10 +172,19 @@ function ProgressLine({ occurrences, color }) {
 }
 
 // ─── Componentă subtask row ───────────────────────────────────────────────────
-function SubTaskRow({ subTask, task, occurrences, color, period }) {
+function SubTaskRow({ subTask, task, occurrences, color, period, navigation }) {
   const [expanded, setExpanded] = useState(false);
 
   const inPeriod = occurrences.filter((o) => isInPeriod(getTaskDate(o), period));
+  const normalizedTitle = normalizeTitle(subTask.title);
+
+  const handleDotPress = (occurrence) => {
+    // Navighează la task-ul din care face parte apariția
+    const taskId = occurrence.parentTask?.id || task.id;
+    if (navigation && taskId) {
+      navigation.navigate('Home', { screen: 'TaskDetail', params: { taskId } });
+    }
+  };
 
   return (
     <View style={styles.subTaskRow}>
@@ -163,12 +195,12 @@ function SubTaskRow({ subTask, task, occurrences, color, period }) {
       >
         <Text style={styles.subTaskIcon}>{expanded ? '▼' : '▶'}</Text>
         <View style={[styles.subTaskDot, { backgroundColor: subTask.completed ? color : '#D0D8F0' }]} />
-        <Text style={styles.subTaskTitle} numberOfLines={1}>{subTask.title}</Text>
+        <Text style={styles.subTaskTitle} numberOfLines={1}>{normalizedTitle}</Text>
         <Text style={styles.subTaskCount}>{inPeriod.length} apariții</Text>
         <Text style={styles.subTaskStatus}>{subTask.completed ? '✅' : '⏳'}</Text>
       </TouchableOpacity>
       {expanded && inPeriod.length > 0 && (
-        <ProgressLine occurrences={inPeriod} color={color} />
+        <ProgressLine occurrences={inPeriod} color={color} onDotPress={handleDotPress} />
       )}
       {expanded && inPeriod.length === 0 && (
         <Text style={styles.noDataText}>Nicio apariție în această perioadă.</Text>

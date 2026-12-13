@@ -74,7 +74,7 @@ export default function NavigationAssistant({ navigation }) {
   const [visible, setVisible] = useState(false);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState([
-    { role: 'assistant', text: 'Salut! Pot să creez taskuri, să caut progresul, să deschid ecranele Task-uri, Categorii, Progres, Mesaje și Profil și să explic trimiterea taskurilor către utilizatori demo.' },
+    { role: 'assistant', text: 'Salut! Sunt asistentul TaskManager. Pot să:\n• Creez taskuri cu subtask-uri, reminder și recurență\n• Deschid orice ecran: Task-uri, Categorii, Progres, Buget, Mesaje, Profil\n• Explic categoriile: Serviciu, Locuință, Sănătate, Dezvoltare personală, Cumpărături, Concedii, Aniversări, Buget, Mașini\n• Arăt statistici și progres\n\nScrie ce vrei să faci!' },
   ]);
   const [pendingAction, setPendingAction] = useState(null);
 
@@ -278,7 +278,7 @@ export default function NavigationAssistant({ navigation }) {
         return;
       }
 
-      addAssistantReply('Pot să deschid Task-uri, Categorii, Progres, Buget, Mesaje sau Profil. Pot crea taskuri personale, pot programa reminder zilnic pe dispozitiv/email și pot explica zonele Serviciu, Locuință, Sănătate, Dezvoltare personală, Cumpărături, Concedii, Aniversări, Buget, Mașini și Taskuri între conturi.');
+      addAssistantReply('Pot să deschid Task-uri, Categorii, Progres, Buget, Mesaje sau Profil. Pot crea taskuri cu subtask-uri specializate pentru:\n• Serviciu → activități cu cheltuieli/venituri\n• Locuință → facturi, activități, reciclare\n• Sănătate → sală sport, medicamente, vizite\n• Mașini → asigurare, revizie, cauciucuri, combustibil\n• Concedii → planificare cu hotel, buget, nopți\n• Aniversări → cadouri cu reminder 7 zile\n• Buget → venituri/cheltuieli multiple\n• Cumpărături → liste cu prețuri\n• Dezvoltare personală → lectură cu pagini și timp');
     } catch (error) {
       addAssistantReply(error.message || 'Cererea nu a putut fi procesată.');
     }

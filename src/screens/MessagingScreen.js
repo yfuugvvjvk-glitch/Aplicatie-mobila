@@ -126,6 +126,19 @@ function MessageCard({ message, currentUserId, tasks, onSaveAsPersonal, onEdit, 
             <Text style={styles.savedBadge}>✅ Salvat ca task personal</Text>
           )}
 
+          {/* Editare task primit — deschide task-ul salvat */}
+          {isReceived && message.savedAsPersonal && task && (
+            <TouchableOpacity
+              style={styles.btnOpen}
+              onPress={() => navigation.navigate('Home', {
+                screen: 'TaskDetail',
+                params: { taskId: task.id },
+              })}
+            >
+              <Text style={styles.btnOpenText}>✏️ Editează task personal</Text>
+            </TouchableOpacity>
+          )}
+
           {/* Deschide task (propriu) */}
           {isOwn && task && (
             <TouchableOpacity
