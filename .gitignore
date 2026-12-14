@@ -47,5 +47,4 @@ yarn-error.*
 .vscode/
 
 # arhive locale
-*.rar
 *.zip

@@ -48,7 +48,7 @@ npx expo lint
 
 ### 3. Alege modul de utilizare
 
-**Demo/local:** pornește aplicația și apasă „Continuă fără cont (demo)” sau folosește unul dintre conturile demonstrative de mai jos. Nu ai nevoie de proiect Supabase sau de fișier `.env`. Fiecare cont are date locale separate, criptate pe dispozitiv, iar modificările nu se sincronizează cu alte dispozitive. Conturile și taskurile echipelor sunt fictive; nu sunt utilizatori Supabase și nu trimit mesaje reale.
+**Demo/local:** pornește aplicația și apasă „Continuă fără cont (demo)” sau folosește unul dintre conturile demonstrative de mai jos. Fără proiect Supabase sau fișier `.env`, fiecare cont are date locale separate, criptate pe dispozitiv. Dacă Supabase este configurat, conturile demo își sincronizează datele între dispozitive când sunt autentificate pe același cont demo (prin tabela `demo_snapshots`). Conturile și taskurile echipelor sunt fictive; nu sunt utilizatori Supabase și nu trimit mesaje reale.
 
 | Utilizator | Rol demonstrativ | Parolă |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ npx expo lint
 
 Lista completă exportată este disponibilă în [demo-conturi.csv](./demo-conturi.csv). Secțiunea Echipa a fost înlocuită cu Mesaje. Contul `demo` are doar vizualizare generală; celelalte conturi fictive pot trimite mesaje și taskuri, edita sau șterge propriile mesaje și actualiza progresul taskurilor partajate în modul demonstrativ local.
 
-Aceste parole sunt doar pentru profilurile fictive locale de test și nu funcționează la autentificarea Supabase. Contul `admin` este un cont local de test, fără adresă `admin@demo.invalid`; el poate administra organizația demo, dar nu este super-adminul proiectului cloud. Super-adminul cloud rămâne un utilizator Supabase real, provisionat separat în `platform_super_admins`. La actualizarea seed-ului se adaugă doar exemplele lipsă; taskurile și modificările existente nu sunt suprascrise.
+Aceste parole sunt doar pentru profilurile fictive locale de test și nu funcționează la autentificarea Supabase. Contul `admin` este un cont local de test, fără adresă `admin@demo.invalid`; el poate administra organizația demo, dar nu este super-adminul proiectului cloud. Super-adminul cloud rămâne un utilizator Supabase real, provisionat separat în `platform_super_admins`. La schimbarea versiunii seed-ului, taskurile și mesajele demonstrative (cele cu identificatori `demo-*`) sunt regenerate integral pentru conturile demo, ca modificările din generator să se reflecte; taskurile reale sau create manual de utilizator nu sunt afectate.
 
 **Cont și sincronizare cloud:** configurează Supabase conform secțiunii următoare înainte de a porni Expo. Înregistrarea și autentificarea cloud nu funcționează fără un proiect Supabase configurat și schema SQL aplicată.
 
@@ -367,7 +367,7 @@ TaskManagerApp/
 - Sesiune persistentă în SecureStore pe mobil; pe web, sesiunea și configurarea locală folosesc stocare browser
 - Delogare cu confirmare
 - Izolarea task-urilor și categoriilor cu politici RLS
-- Fără configurare Supabase, butonul „Continuă în modul demo” permite folosirea imediată a aplicației; modul demo nu este un cont și nu sincronizează date cu cloud-ul.
+- Fără configurare Supabase, butonul „Continuă în modul demo” permite folosirea imediată a aplicației, cu date doar local. Cu Supabase configurat, conturile demo își sincronizează datele între dispozitive (pe același cont demo) prin tabela `demo_snapshots`, cu actualizări în timp real și la fiecare 10 secunde.
 
 ### 📋 Gestionare Task-uri
 
