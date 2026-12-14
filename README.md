@@ -48,21 +48,20 @@ npx expo lint
 
 ### 3. Alege modul de utilizare
 
-**Demo/local:** pornește aplicația și apasă „Continuă fără cont (demo)” sau folosește unul dintre conturile demonstrative de mai jos. Fără proiect Supabase sau fișier `.env`, fiecare cont are date locale separate, criptate pe dispozitiv. Dacă Supabase este configurat, conturile demo își sincronizează datele între dispozitive când sunt autentificate pe același cont demo (prin tabela `demo_snapshots`). Conturile și taskurile echipelor sunt fictive; nu sunt utilizatori Supabase și nu trimit mesaje reale.
+**Demo/local:** pornește aplicația și apasă „Continuă fără cont (demo)” sau autentifică-te cu unul dintre conturile demonstrative de mai jos. Fără proiect Supabase sau fișier `.env`, fiecare cont are date locale separate, criptate pe dispozitiv. Dacă Supabase este configurat, conturile demo își sincronizează datele între dispozitive când sunt autentificate pe același cont demo (prin tabela `demo_snapshots`). Conturile și taskurile echipelor sunt fictive; nu sunt utilizatori Supabase și nu trimit mesaje reale.
 
-| Utilizator | Rol demonstrativ | Parolă |
+Există **4 conturi demonstrative** predefinite, toate cu parola `12345678`:
+
+| Utilizator | Rol demonstrativ | Departamente |
 | --- | --- | --- |
-| `admin` | Administrator demonstrativ | `12345678` |
-| `demo` | Utilizator strict de vizualizare | `12345678` |
-| `manager` | Utilizator demonstrativ cu mesagerie și taskuri | `12345678` |
-| `secretariat` | Utilizator demonstrativ de mesagerie | `12345678` |
-| `resurse.umane` | Utilizator demonstrativ de mesagerie | `12345678` |
-| `student` | Utilizator demonstrativ de mesagerie | `12345678` |
-| `finantare` | Utilizator demonstrativ de mesagerie | `12345678` |
-| `tester1` | Tester mesagerie 1 | `12345678` |
-| `tester2` | Tester mesagerie 2 | `12345678` |
+| `admin` | Administrator al organizației demo | Secretariat, Resurse umane, Studenți, Finanțare |
+| `demo` | Utilizator demo cu acces la toate departamentele | Secretariat, Resurse umane, Studenți, Finanțare |
+| `tester1` | Angajat fără departament (test mesagerie și taskuri partajate) | — |
+| `tester2` | Angajat fără departament (test mesagerie și taskuri partajate) | — |
 
-Lista completă exportată este disponibilă în [demo-conturi.csv](./demo-conturi.csv). Secțiunea Echipa a fost înlocuită cu Mesaje. Contul `demo` are doar vizualizare generală; celelalte conturi fictive pot trimite mesaje și taskuri, edita sau șterge propriile mesaje și actualiza progresul taskurilor partajate în modul demonstrativ local.
+Conturile `tester1` și `tester2` pot trimite mesaje și taskuri, edita sau șterge propriile mesaje și actualiza progresul taskurilor partajate în modul demonstrativ local. Conturile fără departament pot trimite o cerere de repartizare. Secțiunea pentru colaborare se numește **Mesaje**.
+
+Modul demo pornește cu un set de date demonstrativ de aproximativ **100 de taskuri** (circa 10 pentru fiecare dintre cele 10 categorii), împreună cu subtask-uri, măsurători istorice pentru grafice și mesaje fictive. Volumul a fost redus intenționat pentru ca sincronizarea și afișarea să fie rapide pe telefon.
 
 Aceste parole sunt doar pentru profilurile fictive locale de test și nu funcționează la autentificarea Supabase. Contul `admin` este un cont local de test, fără adresă `admin@demo.invalid`; el poate administra organizația demo, dar nu este super-adminul proiectului cloud. Super-adminul cloud rămâne un utilizator Supabase real, provisionat separat în `platform_super_admins`. La schimbarea versiunii seed-ului, taskurile și mesajele demonstrative (cele cu identificatori `demo-*`) sunt regenerate integral pentru conturile demo, ca modificările din generator să se reflecte; taskurile reale sau create manual de utilizator nu sunt afectate.
 
@@ -125,7 +124,7 @@ EXPO_PUBLIC_SUPABASE_URL=https://PROJECT_REF.supabase.co
 EXPO_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_your_public_key
 ```
 
-Fișierul `.env` este ignorat de Git; nu îl adăuga și nu îl trimite nimănui cu cheile reale.
+În acest repository, `.env`, `.env.example`, `.gitignore` și toate fișierele proiectului sunt incluse în Git, astfel încât proiectul să poată fi clonat și rulat direct. Cheia publishable/anon este o cheie publică prin design; dacă folosești propriul proiect Supabase, înlocuiește valorile din `.env` cu ale tale. Nu adăuga niciodată cheia `service_role`/`secret`, parole sau alte secrete în `.env`, în `EXPO_PUBLIC_*` ori în cod.
 
 Cheia Publishable/anon este o cheie client publică și poate ajunge în pachetul mobil. Ea nu este un secret și nu înlocuiește RLS. **Nu pune niciodată `service_role`, `sb_secret_...`, parole sau alte secrete în `EXPO_PUBLIC_*`, în cod ori în GitHub.** Dacă o cheie secretă a fost expusă, roteaz-o din Dashboard-ul Supabase.
 
@@ -199,11 +198,13 @@ Verifică execuțiile în `cron.job_run_details`, logurile funcției și starea 
 | Codul aplicației și documentația | Repository GitHub | Da |
 | `supabase/schema.sql` | Repository; se aplică separat în SQL Editor | Da |
 | `.env.example` cu valori demonstrative | Repository | Da |
-| `.env` cu URL/cheia proiectului tău | Calculatorul dezvoltatorului | Nu |
-| Chei `secret`/`service_role` și parole | Niciodată în client sau repository | Nu |
+| `.env` cu URL/cheia proiectului demonstrativ | Repository GitHub (cheia publishable este publică) | Da |
+| `node_modules/` și `package-lock.json` | Repository GitHub | Da |
+| `Petrescu Cristian Aplicatie mobila.rar` (arhivă proiect) | Repository GitHub, prin Git LFS | Da |
+| Chei `secret`/`service_role` și parole reale | Niciodată în client sau repository | Nu |
 | Datele utilizatorilor și tabelele Supabase | Proiectul Supabase | Nu sunt încărcate prin `git push` |
 
-O persoană care clonează proiectul poate rula aplicația în demo fără credențiale. Pentru conturi și sincronizare, aceasta trebuie să configureze propriul proiect Supabase (sau să primească accesul corespunzător în proiectul cloud) și propriul `.env`.
+Repository-ul nu exclude niciun fișier: `.gitignore` este golit intenționat, iar arhiva `.rar` este urcată cu Git LFS. O persoană care clonează proiectul poate rula aplicația direct (demo sau cu cheia publică inclusă). Pentru conturi și sincronizare proprii, trebuie să configureze un proiect Supabase (sau să primească accesul corespunzător în proiectul cloud) și să pună propriile valori în `.env`.
 
 ## 🐛 Depanare
 
@@ -224,7 +225,7 @@ git commit -m "Document app setup and Supabase configuration"
 git push origin master
 ```
 
-Dacă ai modificat și alte fișiere urmărite, adaugă-le explicit cu `git add <cale>`. Înainte de commit verifică `git status` și asigură-te că `.env`, cheile secrete și fișierele generate nu apar în lista fișierelor staged. După push, documentația și scriptul SQL pot fi accesate de pe pagina repository-ului; schema tot trebuie rulată separat în Supabase.
+Dacă ai modificat și alte fișiere urmărite, adaugă-le explicit cu `git add <cale>`. În acest repository nu se exclude nimic (`.gitignore` este golit intenționat), iar arhiva `.rar` este urcată prin **Git LFS**. Înainte de commit verifică totuși că nu adaugi secrete reale (cheia `service_role`/`secret`, parole). După push, documentația și scriptul SQL pot fi accesate de pe pagina repository-ului; schema tot trebuie rulată separat în Supabase.
 
 ---
 
@@ -321,40 +322,74 @@ Pentru a-l publica, instalează Supabase CLI, autentifică-te, leagă repository
 ## 📁 Structura proiectului
 
 ```
-TaskManagerApp/
+Petrescu Cristian Aplicatie mobila/
 ├── App.js                         # Punct de intrare
-├── app.json                       # Configurație Expo
+├── index.js                       # Înregistrare rădăcină (registerRootComponent)
+├── app.json                       # Configurație Expo (iconițe, permisiuni, plugins)
+├── eslint.config.js               # Configurare ESLint (expo)
+├── tsconfig.json                  # Configurare TypeScript
+├── .env / .env.example            # Configurare Supabase (URL + cheie publishable)
+├── START_APP.bat                  # Script de pornire pe Windows
+├── LICENSE
 ├── src/
 │   ├── config/
 │   │   └── taskFormSchema.json    # Modelul formularului folosit de runtime-ul mobil
 │   ├── context/
 │   │   └── TaskContext.js         # State global (Context API + useReducer)
-│   ├── services/
-│   │   ├── supabase.js            # Client Supabase + sesiune securizată
-│   │   └── sync.js                # Sincronizare cloud și coadă offline
 │   ├── navigation/
 │   │   └── AppNavigator.js        # React Navigation (Stack + Tab)
+│   ├── services/
+│   │   ├── supabase.js            # Client Supabase + sesiune securizată
+│   │   ├── sync.js                # Sincronizare cloud și coadă offline
+│   │   ├── notifications.js       # Notificări locale programate
+│   │   └── hotelSearch.js         # Căutare cazare (serviciu extern)
 │   ├── screens/
-│   │   ├── LoginScreen.js         # Autentificare / Înregistrare
-│   │   ├── HomeScreen.js          # Dashboard principal
+│   │   ├── LoginScreen.js         # Autentificare / Înregistrare / Demo
+│   │   ├── HomeScreen.js          # Dashboard principal + calendar
 │   │   ├── AddTaskScreen.js       # Adăugare / Editare task
-│   │   ├── TaskDetailScreen.js    # Detalii task
+│   │   ├── TaskDetailScreen.js    # Detalii task, subtask-uri, atașamente
 │   │   ├── CategoriesScreen.js    # Gestionare categorii
-│   │   └── ProfileScreen.js       # Profil utilizator + statistici
+│   │   ├── BudgetScreen.js        # Buget: venituri și cheltuieli
+│   │   ├── ProgressScreen.js      # Jurnal de activitate și grafice
+│   │   ├── MessagingScreen.js     # Mesagerie între conturi
+│   │   ├── OrganizationScreen.js  # Organizație, departamente, aprobări
+│   │   ├── SchemaEditorScreen.js  # Editor pentru taskFormSchema.json
+│   │   └── ProfileScreen.js       # Profil utilizator + export + admin
 │   ├── components/
 │   │   ├── TaskCard.js            # Card reutilizabil task
-│   │   └── StatCard.js            # Card statistici
+│   │   ├── StatCard.js            # Card statistici
+│   │   ├── CalendarWidget.js      # Calendar cu task-uri planificate
+│   │   ├── NavigationAssistant.js # Asistent de navigare/planificare
+│   │   └── SubTaskSpecialEditor.js# Editor pentru subtask-uri speciale
 │   └── utils/
-│       └── storage.js             # Cache/coadă offline criptate (AsyncStorage)
+│       ├── storage.js             # Cache/coadă offline criptate (AsyncStorage)
+│       ├── categoryDefinitions.js # Categorii, subtask-uri și câmpuri speciale
+│       ├── recurrence.js          # Reguli de recurență pentru task-uri
+│       ├── medicationPlans.js     # Tratamente și alerte pentru medicamente
+│       ├── subTaskPlans.js        # Planuri pentru subtask-uri
+│       ├── budgetUtils.js         # Calcule buget (venituri/cheltuieli)
+│       ├── exportData.js          # Export PDF/Word/CSV/JSON
+│       ├── taskFormSchema.js      # Încărcare/validare schemă formular
+│       ├── demoAccounts.js        # Conturi demonstrative
+│       ├── demoData.js            # Datele demo (categorii, task-uri)
+│       ├── demoTasks.js           # Generator seed demo (10/categorie)
+│       └── uuid.js                # Generare identificatori
 ├── supabase/
 │   ├── schema.sql                 # Tabele, indecși și politici RLS
+│   ├── notification_cron.sql      # Job pg_cron pentru notificări programate
+│   ├── config.toml                # Configurare proiect Supabase local
 │   └── functions/
-│       └── task-summary/          # Edge Function serverless pentru sumar cloud
+│       ├── task-summary/          # Edge Function serverless pentru sumar cloud
+│       ├── admin-create-user/     # Edge Function pentru invitații de conturi
+│       └── notification-dispatch/ # Worker pentru notificări SMS/e-mail
 ├── variants/
 │   └── low-code-builder/
 │       └── index.html             # Editor vizual pentru schema formularului
-├── .env.example                  # Exemplu configurare (fără chei reale)
-└── assets/                        # Iconuri și splash screen
+├── public/                        # Manifest PWA, service worker, pictograme
+├── documentatie/                  # Raport, prezentare, discurs și imagini
+├── assets/                        # Iconuri și splash screen
+├── dist/                          # Build web generat (npx expo export --platform web)
+└── node_modules/                  # Dependențe instalate (incluse în repository)
 ```
 
 ---
@@ -384,7 +419,8 @@ TaskManagerApp/
 
 ### 📁 Categorii
 
-- 5 categorii predefinite: Muncă, Personal, Sănătate, Studiu, Cumpărături
+- 10 categorii predefinite în modul demo: **Serviciu**, **Locuință**, **Sănătate**, **Dezvoltare personală**, **Cumpărături**, **Concedii**, **Aniversări**, **Buget**, **Mașini**, **Taskuri între conturi**
+- Fiecare categorie are subtask-uri specializate (venituri/cheltuieli pentru Buget, asigurare/revizie/cauciucuri/combustibil pentru Mașini, medicamente/vizite medicale pentru Sănătate etc.)
 - Adăugare categorii noi cu nume, culoare și pictogramă personalizate
 - Vizualizare task-uri per categorie cu progress bar
 
@@ -413,22 +449,42 @@ TaskManagerApp/
 
 ## 📦 Dependențe principale
 
-| Pachet                                    | Versiune | Scop                     |
-| ----------------------------------------- | -------- | ------------------------ |
-| expo                                      | ~58.1.2  | Framework cross-platform |
-| react-native                              | ^0.88.2  | Core UI                  |
-| @react-navigation/native                  | ^7.5.0   | Navigare                 |
-| @react-navigation/bottom-tabs             | ^7.20.0  | Tab navigation           |
-| @react-navigation/stack                   | ^7.12.0  | Stack navigation         |
-| @react-native-async-storage/async-storage | 2.2.0    | Persistență locală       |
-| @supabase/supabase-js                     | ^2.118.0 | Auth și API backend      |
-| expo-secure-store                         | ~58.0.4  | Sesiune și cheie pe mobil |
-| expo-crypto                               | ~58.0.9  | Criptare locală AES-GCM  |
-| react-native-worklets                     | ^0.13.0  | Peer dependency Reanimated 4 |
-| react-native-gesture-handler              | ~3.3.0   | Gesturi touch            |
-| react-native-safe-area-context            | ~5.11.1  | Safe area                |
-| react-native-screens                      | ~4.31.0  | Optimizare ecrane        |
-| react-native-reanimated                   | ^4.7.1   | Animații fluide          |
+Versiunile de mai jos sunt cele fixate în `package.json`.
+
+| Pachet | Versiune | Scop |
+| --- | --- | --- |
+| expo | ~58.1.3 | Framework cross-platform (SDK 58) |
+| react | ^19.3.0 | Bibliotecă UI |
+| react-native | ^0.88.2 | Core UI mobil |
+| react-dom / react-native-web | ^19.3.0 / ^0.21.4 | Suport web |
+| @expo/metro-runtime | ^58.0.19 | Runtime Metro pentru web |
+| @react-navigation/native | ^7.5.0 | Navigare |
+| @react-navigation/bottom-tabs | ^7.20.0 | Tab navigation |
+| @react-navigation/stack | ^7.12.0 | Stack navigation |
+| @react-native-async-storage/async-storage | 2.2.0 | Persistență locală |
+| @react-native-community/datetimepicker | ^9.2.1 | Selector dată/oră |
+| @supabase/supabase-js | ^2.118.0 | Auth și API backend |
+| expo-secure-store | ~58.0.4 | Sesiune și cheie pe mobil |
+| expo-crypto | ~58.0.9 | Criptare locală AES-GCM |
+| expo-notifications | ~58.1.11 | Notificări locale programate |
+| expo-document-picker | ~58.0.5 | Selectare fișiere/atașamente |
+| expo-file-system | ~58.0.18 | Acces la fișiere |
+| expo-image-picker | ~58.0.10 | Selectare imagini |
+| expo-print | ~58.0.9 | Generare PDF |
+| expo-sharing | ~58.0.24 | Partajare fișiere |
+| expo-device | ~58.0.5 | Informații dispozitiv |
+| expo-splash-screen | ~58.0.15 | Ecran de pornire |
+| expo-status-bar | ~58.0.6 | Bara de stare |
+| jspdf | ^4.2.1 | Export PDF în web |
+| uuid | ^14.0.3 | Identificatori unici |
+| react-native-url-polyfill | ^4.0.0 | Polyfill URL pentru Supabase |
+| react-native-gesture-handler | ~3.3.0 | Gesturi touch |
+| react-native-reanimated | ^4.7.1 | Animații fluide |
+| react-native-worklets | ^0.13.0 | Peer dependency Reanimated 4 |
+| react-native-safe-area-context | ~5.11.1 | Safe area |
+| react-native-screens | ~4.31.0 | Optimizare ecrane |
+
+**DevDependencies:** `eslint` ^9.0.0, `eslint-config-expo` ~58.0.4, `typescript` ~6.0.3.
 
 ---
 
