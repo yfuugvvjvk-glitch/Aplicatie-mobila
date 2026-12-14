@@ -21,6 +21,7 @@ import {
   formatCurrency,
 } from '../utils/budgetUtils';
 import { extractAllFinancialEntries } from '../utils/categoryDefinitions';
+import { normalizeVices, normalizeRecycleProgress } from '../utils/subTaskPlans';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTask } from '../context/TaskContext';
 
@@ -149,15 +150,85 @@ function readMetricNumber(metrics, key) {
   return Number.isFinite(val) ? val : null;
 }
 
+function formatDayMonth(isoDate) {
+  if (!isoDate) return '—';
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' });
+}
+
+function formatAmount(value) {
+  if (!Number.isFinite(value)) return '—';
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+// Valorile notate pe zile pentru o apariție: urmăririle de viciuri / reciclare
+// (cu zi proprie) plus metricile apariției (timp, pagini, exerciții, bani...).
+function getDailyEntries(occurrence) {
+  const result = [];
+  const trackers = [
+    ...normalizeVices(occurrence?.domainDetails).map((tracker) => ({ ...tracker, icon: '🚭' })),
+    ...normalizeRecycleProgress(occurrence?.domainDetails).map((tracker) => ({ ...tracker, icon: '♻️' })),
+  ];
+  trackers.forEach((tracker) => {
+    (tracker.entries || []).forEach((entry) => {
+      const amount = Number(String(entry.amount).replace(',', '.'));
+      if (!entry.date || !Number.isFinite(amount)) return;
+      result.push({
+        date: entry.date,
+        amount,
+        name: tracker.name,
+        unit: tracker.unit,
+        icon: tracker.icon,
+      });
+    });
+  });
+
+  const occurrenceDate = getTaskDate(occurrence);
+  Object.keys(occurrence?.metricValues || {}).forEach((key) => {
+    const value = readMetricNumber(occurrence.metricValues, key);
+    if (value === null) return;
+    const meta = metricMeta(key);
+    result.push({ date: occurrenceDate, amount: value, name: meta.label, unit: meta.unit, icon: '📊' });
+  });
+
+  return result;
+}
+
+// Secțiunea „pe zile": fiecare urmărire / metrică, cu valorile notate zi de zi.
+function buildDailySection(entries) {
+  const grouped = new Map();
+  [...entries]
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .forEach((entry) => {
+      const key = `${entry.icon}|${entry.name}`;
+      if (!grouped.has(key)) {
+        grouped.set(key, { icon: entry.icon, name: entry.name, unit: entry.unit, items: [] });
+      }
+      grouped.get(key).items.push(entry);
+    });
+  const dailyLines = [...grouped.values()].map((group) => {
+    const perDay = group.items
+      .map((entry) => `${formatDayMonth(entry.date)}: ${formatAmount(entry.amount)}`)
+      .join(', ');
+    return `• ${group.icon} ${group.name}: ${perDay}${group.unit ? ` ${group.unit}` : ''}`;
+  });
+  return `📅 Valori notate pe zile:\n${dailyLines.join('\n')}`;
+}
+
 function buildProgressConclusion(occurrences) {
   if (!occurrences || occurrences.length === 0) return 'Nicio apariție în perioada selectată.';
 
   const sorted = [...occurrences].sort((a, b) => new Date(getTaskDate(a)) - new Date(getTaskDate(b)));
   const total = sorted.length;
+  const dailyEntries = [];
+  sorted.forEach((o) => getDailyEntries(o).forEach((entry) => dailyEntries.push(entry)));
 
   if (total === 1) {
     const o = sorted[0];
-    return `📅 O singură apariție, pe ${formatDate(getTaskDate(o))} — ${o.completed ? 'finalizată ✅' : 'nefinalizată ⏳'}.`;
+    const head = `📅 O singură apariție, pe ${formatDate(getTaskDate(o))} — ${o.completed ? 'finalizată ✅' : 'nefinalizată ⏳'}.`;
+    return dailyEntries.length ? `${head}\n${buildDailySection(dailyEntries)}` : head;
   }
 
   const completed = sorted.filter((o) => o.completed).length;
@@ -175,6 +246,10 @@ function buildProgressConclusion(occurrences) {
         ? ' Niciuna nu a fost finalizată.'
         : ` Restul de ${total - completed} au rămas nefinalizate.`),
   );
+
+  if (dailyEntries.length) {
+    lines.push(buildDailySection(dailyEntries));
+  }
 
   // Comparație metrici (timp, bani, exerciții, pagini...) între prima și ultima apariție
   const metricKeys = new Set();
@@ -206,24 +281,13 @@ function buildProgressConclusion(occurrences) {
 
   if (changes.length) {
     lines.push(`📊 Modificări față de prima apariție:\n• ${changes.join('\n• ')}`);
-  } else {
+  } else if (!dailyEntries.length) {
     lines.push('📊 Nu există metrici (timp, bani, exerciții, pagini) completate în cel puțin două apariții, deci nu se pot compara.');
   }
 
-  // Detaliu pe fiecare apariție, cu valorile și unitățile specificate
+  // Detaliu pe fiecare apariție (stare finalizat / nefinalizat)
   const detailLines = sorted
-    .map((o) => {
-      const parts = Object.keys(o.metricValues || {})
-        .map((key) => {
-          const value = readMetricNumber(o.metricValues, key);
-          if (value === null) return null;
-          const meta = metricMeta(key);
-          return `${meta.label}: ${formatMetricValue(meta, value)}`;
-        })
-        .filter(Boolean);
-      const metricsText = parts.length ? ` · ${parts.join(' · ')}` : '';
-      return `• ${formatDate(getTaskDate(o))} — ${o.completed ? 'Finalizat ✅' : 'Nefinalizat ⏳'}${metricsText}`;
-    })
+    .map((o) => `• ${formatDate(getTaskDate(o))} — ${o.completed ? 'Finalizat ✅' : 'Nefinalizat ⏳'}`)
     .join('\n');
   lines.push(`📌 Detalii pe apariții:\n${detailLines}`);
 

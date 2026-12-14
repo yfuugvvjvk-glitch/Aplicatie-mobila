@@ -52,6 +52,8 @@ import {
   getVisibleSubTaskDomainDetails,
   getVisibleSubTaskPlanMetrics,
   getCoursesTotalCost,
+  normalizeVices,
+  normalizeRecycleProgress,
 } from '../utils/subTaskPlans';
 import {
   formatMedicationDose,
@@ -148,7 +150,7 @@ function mergeDemoSeedItems(currentItems, seededItems, getKey) {
   return mergedItems;
 }
 
-const DEMO_DATA_VERSION = 22;
+const DEMO_DATA_VERSION = 23;
 const DEMO_MESSAGE_TARGET = 100;
 
 function mergeDefaultCategories(currentCategories) {
@@ -1472,6 +1474,60 @@ export const TaskProvider = ({ children }) => {
         }
         : item
     );
+    await updateTask({ ...task, subTasks });
+  };
+
+  // Înregistrează cantitatea de azi pentru un viciu (se suprascrie aceeași zi).
+  const recordViceEntry = async (taskId, subTaskId, viceId, amount) => {
+    const task = state.tasks.find((item) => item.id === taskId);
+    if (!task) throw new Error('Task-ul nu a fost găsit.');
+    const targetSubTask = (task.subTasks || []).find((item) =>
+      typeof item !== 'string' && item.id === subTaskId,
+    );
+    if (!targetSubTask) throw new Error('Subtask-ul nu a fost găsit.');
+    const numericAmount = Number(String(amount).replace(',', '.'));
+    if (!Number.isFinite(numericAmount) || numericAmount < 0) {
+      throw new Error('Introdu o cantitate validă (număr pozitiv).');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const vices = normalizeVices(targetSubTask.domainDetails);
+    const subTasks = (task.subTasks || []).map((item) => {
+      if (typeof item === 'string' || item.id !== subTaskId) return item;
+      const updatedVices = vices.map((vice) => {
+        if (vice.id !== viceId) return vice;
+        const entries = (vice.entries || []).filter((entry) => entry.date !== today);
+        entries.push({ id: generateId(), date: today, amount: String(numericAmount) });
+        return { ...vice, entries };
+      });
+      return { ...item, domainDetails: { ...item.domainDetails, vices: updatedVices } };
+    });
+    await updateTask({ ...task, subTasks });
+  };
+
+  // Înregistrează cantitatea de azi reciclată (se suprascrie aceeași zi).
+  const recordRecycleEntry = async (taskId, subTaskId, trackerId, amount) => {
+    const task = state.tasks.find((item) => item.id === taskId);
+    if (!task) throw new Error('Task-ul nu a fost găsit.');
+    const targetSubTask = (task.subTasks || []).find((item) =>
+      typeof item !== 'string' && item.id === subTaskId,
+    );
+    if (!targetSubTask) throw new Error('Subtask-ul nu a fost găsit.');
+    const numericAmount = Number(String(amount).replace(',', '.'));
+    if (!Number.isFinite(numericAmount) || numericAmount < 0) {
+      throw new Error('Introdu o cantitate validă (număr pozitiv).');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const trackers = normalizeRecycleProgress(targetSubTask.domainDetails);
+    const subTasks = (task.subTasks || []).map((item) => {
+      if (typeof item === 'string' || item.id !== subTaskId) return item;
+      const updatedTrackers = trackers.map((tracker) => {
+        if (tracker.id !== trackerId) return tracker;
+        const entries = (tracker.entries || []).filter((entry) => entry.date !== today);
+        entries.push({ id: generateId(), date: today, amount: String(numericAmount) });
+        return { ...tracker, entries };
+      });
+      return { ...item, domainDetails: { ...item.domainDetails, recycleProgress: updatedTrackers } };
+    });
     await updateTask({ ...task, subTasks });
   };
 
@@ -3249,6 +3305,8 @@ export const TaskProvider = ({ children }) => {
           toggleTask,
           toggleSubTask,
           incrementProposalProgress,
+          recordViceEntry,
+          recordRecycleEntry,
           submitCompletionReview,
           addCategory,
           updateCategory,

@@ -4,6 +4,7 @@
  */
 import { Platform } from 'react-native';
 import { formatMedicationDose, normalizeMedicationPlans } from '../utils/medicationPlans';
+import { normalizeVices, normalizeRecycleProgress } from '../utils/subTaskPlans';
 
 // Importăm condițional — expo-notifications nu există pe web
 let Notifications = null;
@@ -276,6 +277,34 @@ function getProposalReminderConfig(subTask) {
   return { start, end, hour, minute };
 }
 
+const VICE_NOTIFICATION_WINDOW = 60;
+
+function getViceReminderConfig(subTask) {
+  const vice = normalizeVices(subTask?.domainDetails)
+    .find((item) => item.periodStart && item.periodEnd && item.reminderTime);
+  if (!vice) return null;
+  const start = new Date(`${vice.periodStart}T00:00:00`);
+  const end = new Date(`${vice.periodEnd}T23:59:59`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return null;
+  const [hour, minute] = String(vice.reminderTime).split(':').map(Number);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+  return { start, end, hour, minute };
+}
+
+const RECYCLE_NOTIFICATION_WINDOW = 60;
+
+function getRecycleReminderConfig(subTask) {
+  const tracker = normalizeRecycleProgress(subTask?.domainDetails)
+    .find((item) => item.periodStart && item.periodEnd && item.reminderTime);
+  if (!tracker) return null;
+  const start = new Date(`${tracker.periodStart}T00:00:00`);
+  const end = new Date(`${tracker.periodEnd}T23:59:59`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return null;
+  const [hour, minute] = String(tracker.reminderTime).split(':').map(Number);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+  return { start, end, hour, minute };
+}
+
 async function scheduleSubTaskNotifications(task, options) {
   const scheduledIds = [];
   const subTasks = (task.subTasks || []).filter((item) => {
@@ -287,6 +316,12 @@ async function scheduleSubTaskNotifications(task, options) {
     }
     if (item.kind === 'proposal') {
       return Boolean(getProposalReminderConfig(item));
+    }
+    if (item.kind === 'vice') {
+      return Boolean(getViceReminderConfig(item));
+    }
+    if (item.kind === 'recycle') {
+      return Boolean(getRecycleReminderConfig(item));
     }
     return Boolean(item.startsAt);
   });
@@ -382,6 +417,90 @@ async function scheduleSubTaskNotifications(task, options) {
             scheduledIds.push(notificationId);
           }
           scheduledProposalCount += 1;
+        }
+        continue;
+      }
+    }
+
+    if (subTask.kind === 'vice') {
+      const config = getViceReminderConfig(subTask);
+      if (config) {
+        const vices = normalizeVices(subTask.domainDetails);
+        const names = vices.map((vice) => vice.name).filter(Boolean).join(', ');
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const firstDay = new Date(Math.max(config.start.getTime(), todayStart));
+        let scheduledViceCount = 0;
+        for (let day = firstDay; day <= config.end; day.setDate(day.getDate() + 1)) {
+          if (scheduledViceCount >= VICE_NOTIFICATION_WINDOW) break;
+          const notifyAt = new Date(day);
+          notifyAt.setHours(config.hour, config.minute, 0, 0);
+          if (notifyAt <= now) continue;
+          const body = `Notează cantitatea de azi${names ? ` pentru: ${names}` : ''}.`;
+          if (Platform.OS === 'web') {
+            if (!('Notification' in window) || Notification.permission !== 'granted') continue;
+            const key = `${task.id}:${subTask.id}:vice:${notifyAt.getTime()}`;
+            scheduledIds.push(scheduleWebNotificationAt(key, notifyAt, `🚭 ${subTask.title}`, body));
+          } else if (Notifications) {
+            const notificationId = await Notifications.scheduleNotificationAsync({
+              content: {
+                title: `🚭 ${subTask.title}`,
+                body,
+                sound: options.sound,
+                priority: Notifications.AndroidNotificationPriority.HIGH,
+                data: { taskId: task.id, subTaskId: subTask.id },
+              },
+              trigger: {
+                type: Notifications.SchedulableTriggerInputTypes.DATE,
+                date: notifyAt,
+                channelId: options.channelId,
+              },
+            });
+            scheduledIds.push(notificationId);
+          }
+          scheduledViceCount += 1;
+        }
+        continue;
+      }
+    }
+
+    if (subTask.kind === 'recycle') {
+      const config = getRecycleReminderConfig(subTask);
+      if (config) {
+        const trackers = normalizeRecycleProgress(subTask.domainDetails);
+        const names = trackers.map((item) => item.name).filter(Boolean).join(', ');
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const firstDay = new Date(Math.max(config.start.getTime(), todayStart));
+        let scheduledRecycleCount = 0;
+        for (let day = firstDay; day <= config.end; day.setDate(day.getDate() + 1)) {
+          if (scheduledRecycleCount >= RECYCLE_NOTIFICATION_WINDOW) break;
+          const notifyAt = new Date(day);
+          notifyAt.setHours(config.hour, config.minute, 0, 0);
+          if (notifyAt <= now) continue;
+          const body = `Notează cantitatea reciclată de azi${names ? ` pentru: ${names}` : ''}.`;
+          if (Platform.OS === 'web') {
+            if (!('Notification' in window) || Notification.permission !== 'granted') continue;
+            const key = `${task.id}:${subTask.id}:recycle:${notifyAt.getTime()}`;
+            scheduledIds.push(scheduleWebNotificationAt(key, notifyAt, `♻️ ${subTask.title}`, body));
+          } else if (Notifications) {
+            const notificationId = await Notifications.scheduleNotificationAsync({
+              content: {
+                title: `♻️ ${subTask.title}`,
+                body,
+                sound: options.sound,
+                priority: Notifications.AndroidNotificationPriority.HIGH,
+                data: { taskId: task.id, subTaskId: subTask.id },
+              },
+              trigger: {
+                type: Notifications.SchedulableTriggerInputTypes.DATE,
+                date: notifyAt,
+                channelId: options.channelId,
+              },
+            });
+            scheduledIds.push(notificationId);
+          }
+          scheduledRecycleCount += 1;
         }
         continue;
       }
@@ -644,6 +763,12 @@ export async function refreshTaskNotifications(tasks) {
       }
       if (item.kind === 'proposal') {
         return Boolean(getProposalReminderConfig(item));
+      }
+      if (item.kind === 'vice') {
+        return Boolean(getViceReminderConfig(item));
+      }
+      if (item.kind === 'recycle') {
+        return Boolean(getRecycleReminderConfig(item));
       }
       return Boolean(item.startsAt);
     });

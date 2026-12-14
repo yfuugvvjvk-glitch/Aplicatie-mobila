@@ -1360,5 +1360,150 @@ export function createDemoSeedTasks() {
     }
   });
 
+  // ─── Demo cu progres vizibil (Viciuri / Reciclare) ────────────────────────
+  // Câte 7 apariții (taskuri) cu perioade diferite; fiecare are un subtask de
+  // tip „vice" sau „recycle" cu un tracker și 7 notări zilnice care urcă și
+  // coboară, ca progresul să fie vizibil în grafic.
+  const isoDay = (value) => value.toISOString().slice(0, 10);
+
+  const buildProgressDemoTasks = ({ categoryId, categoryName, kind, field, label, titlePrefix, presets }) => (
+    presets.map((preset, index) => {
+      const periodEnd = new Date(now);
+      periodEnd.setDate(periodEnd.getDate() - index * 10);
+      periodEnd.setHours(20, 0, 0, 0);
+      const periodStart = new Date(periodEnd);
+      periodStart.setDate(periodStart.getDate() - 6);
+      periodStart.setHours(8, 0, 0, 0);
+
+      const entries = preset.amounts.map((amount, entryIndex) => {
+        const entryDate = new Date(periodStart);
+        entryDate.setDate(entryDate.getDate() + entryIndex);
+        return {
+          id: `demo-${kind}-${index + 1}-entry-${entryIndex + 1}`,
+          date: isoDay(entryDate),
+          amount: String(amount),
+        };
+      });
+
+      const reminderTime = kind === 'vice' ? '19:00' : '18:00';
+      const tracker = {
+        id: `demo-${kind}-${index + 1}-tracker`,
+        name: preset.name,
+        startAmount: String(preset.start),
+        targetAmount: String(preset.target),
+        unit: preset.unit,
+        periodStart: isoDay(periodStart),
+        periodEnd: isoDay(periodEnd),
+        reminderTime,
+        entries,
+      };
+
+      const taskId = `demo-${kind}-task-${index + 1}`;
+      const subTaskId = `${taskId}-sub-1`;
+      return {
+        id: taskId,
+        title: `${titlePrefix} ${index + 1}`,
+        description: `${categoryName}: urmărire progres „${preset.name}" (${preset.start} → ${preset.target} ${preset.unit}).`,
+        priority: priorities[index % priorities.length],
+        categoryId,
+        completed: true,
+        completedAt: periodEnd.toISOString(),
+        startsAt: periodStart.toISOString(),
+        endsAt: periodEnd.toISOString(),
+        dueDate: periodEnd.toISOString(),
+        createdAt: new Date(periodStart.getTime() - 86400000).toISOString(),
+        updatedAt: periodEnd.toISOString(),
+        hasReminder: false,
+        reminderAt: null,
+        reminderRecurrence: 'none',
+        dailyReminderEnabled: false,
+        dailyReminderTime: reminderTime,
+        taskRecurrence: 'none',
+        taskRecurrenceInterval: null,
+        taskRecurrenceDates: [],
+        recurrenceAnchorAt: null,
+        recurrenceIndex: 0,
+        recurrenceSeriesId: null,
+        recurrenceStopped: false,
+        taskRecurrenceCount: 1,
+        recurrenceUntil: null,
+        subTasks: [
+          {
+            id: subTaskId,
+            title: label,
+            completed: true,
+            completedAt: periodEnd.toISOString(),
+            startsAt: periodStart.toISOString(),
+            endsAt: periodEnd.toISOString(),
+            recurrence: 'none',
+            recurrenceDates: [],
+            recurrenceIndex: 0,
+            recurrenceSeriesId: null,
+            kind,
+            details: `${categoryName}: progres „${preset.name}".`,
+            metricValues: {},
+            actualMetricValues: {},
+            domainDetails: {
+              location: categoryName,
+              [field]: [tracker],
+            },
+          },
+        ],
+        attachments: [],
+        location: categoryName,
+        domainDetails: {
+          notificationMethods: ['device'],
+          dailyReminderTime: reminderTime,
+          timezone: 'Europe/Bucharest',
+        },
+        visibility: 'personal',
+        assignedMemberIds: [],
+        targetDepartmentIds: [],
+        sharedWithUserIds: [],
+        actualMetricValues: {},
+        completionReview: { rating: 4, note: 'Progres urmărit zilnic.' },
+        warning: false,
+        isOverdue: false,
+        isFuture: false,
+      };
+    })
+  );
+
+  tasks.push(...buildProgressDemoTasks({
+    categoryId: '3',
+    categoryName: 'Sănătate',
+    kind: 'vice',
+    field: 'vices',
+    label: 'Viciuri',
+    titlePrefix: 'Monitorizare viciuri',
+    presets: [
+      { name: 'Fumat', unit: 'țigări', start: 20, target: 4, amounts: [20, 17, 18, 13, 15, 9, 10] },
+      { name: 'Alcool', unit: 'pahare', start: 14, target: 2, amounts: [14, 12, 13, 9, 10, 6, 5] },
+      { name: 'Cafea', unit: 'cafele', start: 10, target: 3, amounts: [10, 9, 10, 7, 8, 5, 4] },
+      { name: 'Zahăr', unit: 'lingurițe', start: 12, target: 3, amounts: [12, 11, 12, 8, 9, 6, 4] },
+      { name: 'Fast-food', unit: 'porții', start: 8, target: 1, amounts: [8, 6, 7, 4, 5, 2, 2] },
+      { name: 'Timp pe ecrane', unit: 'ore', start: 6, target: 2, amounts: [6, 5, 6, 4, 3, 3, 2] },
+      { name: 'Jocuri video', unit: 'ore', start: 5, target: 1, amounts: [5, 4, 5, 3, 2, 1, 1] },
+    ],
+  }));
+
+  tasks.push(...buildProgressDemoTasks({
+    categoryId: '2',
+    categoryName: 'Locuință',
+    kind: 'recycle',
+    field: 'recycleProgress',
+    label: 'Reciclare',
+    titlePrefix: 'Reciclare selectivă',
+    presets: [
+      { name: 'PET', unit: 'kg', start: 0, target: 10, amounts: [1, 3, 2, 4, 3, 6, 5] },
+      { name: 'Hârtie', unit: 'kg', start: 0, target: 8, amounts: [1, 2, 3, 2, 4, 5, 4] },
+      { name: 'Sticlă', unit: 'kg', start: 0, target: 6, amounts: [1, 1, 2, 3, 2, 4, 3] },
+      { name: 'Metal', unit: 'kg', start: 0, target: 5, amounts: [0, 1, 1, 2, 2, 3, 3] },
+      { name: 'Carton', unit: 'kg', start: 0, target: 7, amounts: [2, 1, 3, 2, 4, 3, 5] },
+      { name: 'Plastic', unit: 'kg', start: 0, target: 9, amounts: [1, 2, 1, 3, 4, 3, 5] },
+      { name: 'DEEE', unit: 'bucăți', start: 0, target: 12, amounts: [2, 1, 3, 4, 3, 6, 5] },
+    ],
+  }));
+
   return tasks;
 }

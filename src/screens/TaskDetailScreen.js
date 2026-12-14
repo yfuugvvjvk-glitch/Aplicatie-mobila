@@ -1,10 +1,11 @@
 /**
  * Ecranul de detaliu al unui task — vizualizare completă, marcare, ștergere
  */
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
+  TextInput,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
@@ -18,6 +19,10 @@ import {
   getHealthExerciseCompletionDetails,
   getHealthExerciseMetricKey,
   getHealthExercisePlan,
+  getViceCurrentAmount,
+  getViceProgressPercent,
+  getRecycleCurrentAmount,
+  getRecycleProgressPercent,
   getVisibleSubTaskCompletionMetrics,
   getVisibleSubTaskDomainDetails,
   getVisibleSubTaskPlanMetrics,
@@ -178,9 +183,104 @@ function isDateOverdue(isoDate) {
   return due < today;
 }
 
+// ─── Progres zilnic (Viciuri / Reciclare): notare + grafic ───────────────────
+function DailyProgressList({ icon, taskId, subTask, trackers, onRecord, getCurrent, getPercent }) {
+  const [inputs, setInputs] = useState({});
+  const [savingId, setSavingId] = useState(null);
+
+  const handleSave = async (tracker) => {
+    const value = inputs[tracker.id];
+    if (value === undefined || value === '') return;
+    setSavingId(tracker.id);
+    try {
+      await onRecord(taskId, subTask.id, tracker.id, value);
+      setInputs((current) => ({ ...current, [tracker.id]: '' }));
+    } catch (error) {
+      if (Platform.OS === 'web') window.alert(error.message || 'Cantitatea nu a putut fi salvată.');
+      else Alert.alert('Salvare eșuată', error.message || 'Cantitatea nu a putut fi salvată.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  return (
+    <View style={styles.viceList}>
+      {trackers.map((tracker) => {
+        const percent = getPercent(tracker);
+        const current = getCurrent(tracker);
+        const entries = [...(tracker.entries || [])]
+          .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+        const maxAmount = Math.max(
+          ...entries.map((entry) => Number(entry.amount) || 0),
+          Number(String(tracker.startAmount).replace(',', '.')) || 0,
+          1,
+        );
+        return (
+          <View key={tracker.id} style={styles.viceCard}>
+            <Text style={styles.viceTitle}>{icon} {tracker.name}</Text>
+            <Text style={styles.description}>
+              {tracker.startAmount} → {tracker.targetAmount} {tracker.unit}
+              {tracker.periodStart ? ` · ${tracker.periodStart}` : ''}
+              {tracker.periodEnd ? ` – ${tracker.periodEnd}` : ''}
+            </Text>
+            <Text style={styles.description}>
+              Curent: {current !== null ? `${current} ${tracker.unit}` : 'încă neînregistrat'}
+              {percent !== null ? ` · progres ${percent}%` : ''}
+            </Text>
+            {percent !== null ? (
+              <View style={styles.viceBarBg}>
+                <View style={[styles.viceBarFill, { width: `${percent}%` }]} />
+              </View>
+            ) : null}
+            {entries.length ? (
+              <View style={styles.viceChart}>
+                {entries.map((entry) => {
+                  const amountValue = Number(String(entry.amount).replace(',', '.')) || 0;
+                  return (
+                    <View key={entry.id} style={styles.viceChartCol}>
+                      <Text style={styles.viceChartValue}>{amountValue}</Text>
+                      <View style={[
+                        styles.viceChartBar,
+                        { height: Math.max(2, Math.round((amountValue / maxAmount) * 48)) },
+                      ]} />
+                      <Text style={styles.viceChartLabel}>{String(entry.date).slice(8)}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+            {!subTask.completed ? (
+              <View style={styles.viceInputRow}>
+                <TextInput
+                  style={styles.viceInput}
+                  value={inputs[tracker.id] || ''}
+                  onChangeText={(value) => /^\d*[.,]?\d*$/.test(value)
+                    && setInputs((state) => ({ ...state, [tracker.id]: value }))}
+                  keyboardType="decimal-pad"
+                  placeholder={`Cantitate azi (${tracker.unit || 'unități'})`}
+                  accessibilityLabel={`Cantitate de azi pentru ${tracker.name}`}
+                />
+                <TouchableOpacity
+                  style={styles.viceSaveBtn}
+                  onPress={() => handleSave(tracker)}
+                  disabled={savingId === tracker.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Salvează cantitatea de azi pentru ${tracker.name}`}
+                >
+                  <Text style={styles.viceSaveBtnText}>{savingId === tracker.id ? '...' : 'Azi'}</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
 export default function TaskDetailScreen({ navigation, route }) {
   const { taskId } = route.params;
-  const { user, tasks, categories, toggleTask, toggleSubTask, incrementProposalProgress, deleteTask } = useTask();
+  const { user, tasks, categories, toggleTask, toggleSubTask, incrementProposalProgress, recordViceEntry, recordRecycleEntry, deleteTask } = useTask();
 
   const task = tasks.find((t) => t.id === taskId);
   if (!task) {
@@ -481,6 +581,28 @@ export default function TaskDetailScreen({ navigation, route }) {
                   ) : null}
                 </View>
               ) : null}
+              {item.kind === 'vice' && details.vices?.length ? (
+                <DailyProgressList
+                  icon="🚭"
+                  taskId={task.id}
+                  subTask={item}
+                  trackers={details.vices}
+                  onRecord={recordViceEntry}
+                  getCurrent={getViceCurrentAmount}
+                  getPercent={getViceProgressPercent}
+                />
+              ) : null}
+              {item.kind === 'recycle' && details.recycleProgress?.length ? (
+                <DailyProgressList
+                  icon="♻️"
+                  taskId={task.id}
+                  subTask={item}
+                  trackers={details.recycleProgress}
+                  onRecord={recordRecycleEntry}
+                  getCurrent={getRecycleCurrentAmount}
+                  getPercent={getRecycleProgressPercent}
+                />
+              ) : null}
               {item.startsAt && item.endsAt ? (
                 <Text style={styles.description}>
                   Interval: {formatDateTime(item.startsAt)} – {formatDateTime(item.endsAt)}
@@ -736,6 +858,54 @@ const styles = StyleSheet.create({
     backgroundColor: '#4A6CF7',
   },
   progressButtonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  viceList: { marginTop: 4, marginBottom: 8 },
+  viceCard: {
+    backgroundColor: '#FFF7EE',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#F6D8B8',
+  },
+  viceTitle: { fontSize: 14, fontWeight: '800', color: '#B9600F', marginBottom: 4 },
+  viceBarBg: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#F1E3D3',
+    overflow: 'hidden',
+    marginTop: 6,
+  },
+  viceBarFill: { height: 8, borderRadius: 4, backgroundColor: '#E67E22' },
+  viceChart: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 4,
+    marginTop: 10,
+    minHeight: 78,
+  },
+  viceChartCol: { alignItems: 'center', justifyContent: 'flex-end', minWidth: 18 },
+  viceChartValue: { fontSize: 9, color: '#4A6CF7', fontWeight: '700', marginBottom: 1 },
+  viceChartBar: { width: 12, borderRadius: 3, backgroundColor: '#4A6CF7' },
+  viceChartLabel: { fontSize: 9, color: '#7B8AB8', marginTop: 2 },
+  viceInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  viceInput: {
+    flex: 1,
+    backgroundColor: '#fff',
+    borderWidth: 1.5,
+    borderColor: '#F6D8B8',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 14,
+    color: '#2C3E6B',
+  },
+  viceSaveBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 16,
+    backgroundColor: '#E67E22',
+  },
+  viceSaveBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
   infoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16 },
   infoCard: {
     backgroundColor: '#F8FAFF',

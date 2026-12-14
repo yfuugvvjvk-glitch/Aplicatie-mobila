@@ -1,3 +1,5 @@
+import { generateId } from './uuid';
+
 function normalizeCategory(value) {
   return String(value || '')
     .toLocaleLowerCase('ro-RO')
@@ -81,8 +83,8 @@ const CATEGORY_DOMAIN_DETAIL_KEYS = {
     'expenseType',
     'financialItems',
   ],
-  casa: ['location', 'mealName', 'meetingWith'],
-  locuinta: ['location', 'mealName', 'meetingWith'],
+  casa: ['location', 'mealName', 'meetingWith', 'recycleItems', 'recycleProgress'],
+  locuinta: ['location', 'mealName', 'meetingWith', 'recycleItems', 'recycleProgress'],
   studiu: ['bookTitle', 'pagesRead', 'totalPages', 'studyMinutes', 'books'],
   dezvoltarepersonala: [
     'bookTitle',
@@ -99,7 +101,7 @@ const CATEGORY_DOMAIN_DETAIL_KEYS = {
     'proposalPeriodEnd',
     'proposalReminderTime',
   ],
-  sanatate: ['location', 'healthExercises'],
+  sanatate: ['location', 'healthExercises', 'vices'],
   masini: ['insuranceName', 'serviceName', 'tiresName', 'fuelName', 'price', 'location'],
   taskuriintreconturi: ['location', 'note', 'recipientName'],
 };
@@ -271,4 +273,99 @@ export function getCourseTotalCost(course) {
 
 export function getCoursesTotalCost(courses = []) {
   return courses.reduce((total, course) => total + getCourseTotalCost(course), 0);
+}
+
+// ─── Viciuri (Sănătate) ───────────────────────────────────────────────────────
+// Fiecare viciu are o cantitate de început, o țintă, o unitate și o perioadă.
+// În fiecare zi se notează cantitatea curentă în `entries` ([{ id, date, amount }]).
+export function normalizeVices(value) {
+  const list = Array.isArray(value?.vices)
+    ? value.vices
+    : Array.isArray(value)
+      ? value
+      : [];
+  return list.map((vice) => ({
+    id: vice.id || generateId(),
+    name: vice.name || '',
+    startAmount: String(vice.startAmount ?? ''),
+    targetAmount: String(vice.targetAmount ?? ''),
+    unit: vice.unit || '',
+    periodStart: vice.periodStart || '',
+    periodEnd: vice.periodEnd || '',
+    reminderTime: vice.reminderTime || '19:00',
+    entries: Array.isArray(vice.entries)
+      ? vice.entries.map((entry) => ({
+        id: entry.id || generateId(),
+        date: entry.date || '',
+        amount: String(entry.amount ?? ''),
+      }))
+      : [],
+  }));
+}
+
+function isCalendarDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function isValidVice(vice) {
+  const start = Number(String(vice.startAmount).replace(',', '.'));
+  const target = Number(String(vice.targetAmount).replace(',', '.'));
+  return vice.name.trim().length >= 2
+    && Number.isFinite(start)
+    && start >= 0
+    && Number.isFinite(target)
+    && target >= 0
+    && vice.unit.trim().length >= 1
+    && isCalendarDate(vice.periodStart)
+    && isCalendarDate(vice.periodEnd)
+    && vice.periodEnd >= vice.periodStart
+    && /^([01]\d|2[0-3]):[0-5]\d$/.test(vice.reminderTime || '');
+}
+
+// Ultima cantitate înregistrată pentru un viciu (cea mai recentă zi).
+export function getViceCurrentAmount(vice) {
+  const entries = vice?.entries || [];
+  if (!entries.length) return null;
+  const sorted = [...entries].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const last = sorted[sorted.length - 1];
+  const value = Number(String(last.amount).replace(',', '.'));
+  return Number.isFinite(value) ? value : null;
+}
+
+// Procentul de progres de la cantitatea de început spre țintă.
+export function getViceProgressPercent(vice) {
+  const start = Number(String(vice?.startAmount).replace(',', '.'));
+  const target = Number(String(vice?.targetAmount).replace(',', '.'));
+  const current = getViceCurrentAmount(vice);
+  if (!Number.isFinite(start) || !Number.isFinite(target) || current === null) return null;
+  if (start === target) return 100;
+  const towards = start > target ? start - current : current - start;
+  const span = Math.abs(start - target);
+  return Math.max(0, Math.min(100, Math.round((towards / span) * 100)));
+}
+
+// ─── Reciclare (Locuință) ─────────────────────────────────────────────────────
+// Urmărire de progres identică cu cea de la Viciuri, dar stocată în `recycleProgress`.
+export function normalizeRecycleProgress(value) {
+  return normalizeVices({
+    vices: Array.isArray(value?.recycleProgress)
+      ? value.recycleProgress
+      : Array.isArray(value)
+        ? value
+        : [],
+  });
+}
+
+export function isValidRecycleTracker(item) {
+  return isValidVice(item);
+}
+
+export function getRecycleCurrentAmount(item) {
+  return getViceCurrentAmount(item);
+}
+
+export function getRecycleProgressPercent(item) {
+  return getViceProgressPercent(item);
 }

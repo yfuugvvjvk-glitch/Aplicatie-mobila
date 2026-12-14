@@ -32,6 +32,20 @@ function getTaskDate(task) {
   return d ? new Date(d) : null;
 }
 
+// Perioada (orele) în care se desfășoară taskul: „HH:MM – HH:MM".
+function formatTaskTimeRange(task) {
+  const startRaw = task.startsAt || task.dueDate;
+  const startDate = startRaw ? new Date(startRaw) : null;
+  if (!startDate || Number.isNaN(startDate.getTime())) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  const format = (date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const endDate = task.endsAt ? new Date(task.endsAt) : null;
+  if (endDate && !Number.isNaN(endDate.getTime())) {
+    return `${format(startDate)} – ${format(endDate)}`;
+  }
+  return format(startDate);
+}
+
 function getWeekDays(referenceDate) {
   const days = [];
   const dow = referenceDate.getDay(); // 0=Sun
@@ -50,6 +64,7 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
   const [weekOffset, setWeekOffset] = useState(0); // 0 = săptămâna curentă
   const [selectedDay, setSelectedDay] = useState(null);
   const [expandedTaskId, setExpandedTaskId] = useState(null);
+  const [expanded, setExpanded] = useState(false); // calendar mărit
 
   const today = new Date();
   const referenceDate = new Date(today);
@@ -84,13 +99,13 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
       onRequestClose={onClose}
     >
       <TouchableOpacity
-        style={styles.overlay}
+        style={[styles.overlay, expanded && styles.overlayExpanded]}
         activeOpacity={1}
         onPress={onClose}
       >
         <TouchableOpacity
           activeOpacity={1}
-          style={styles.card}
+          style={[styles.card, expanded && styles.cardExpanded]}
           onPress={() => {}} // previne închiderea la click în interior
         >
           {/* Header */}
@@ -101,6 +116,14 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
             <Text style={styles.monthLabel}>{monthLabel}</Text>
             <TouchableOpacity onPress={() => setWeekOffset((w) => w + 1)} style={styles.navBtn}>
               <Text style={styles.navBtnText}>›</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setExpanded((value) => !value)}
+              style={styles.expandBtn}
+              accessibilityRole="button"
+              accessibilityLabel={expanded ? 'Restrânge calendarul' : 'Extinde calendarul'}
+            >
+              <Text style={styles.expandBtnText}>{expanded ? '⤡' : '⤢'}</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
               <Text style={styles.closeBtnText}>✕</Text>
@@ -183,7 +206,10 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
                 {' '}({selectedDayTasks.length} task-uri)
               </Text>
 
-              <ScrollView style={styles.dayTasksList} showsVerticalScrollIndicator={false}>
+              <ScrollView
+                style={[styles.dayTasksList, expanded && styles.dayTasksListExpanded]}
+                showsVerticalScrollIndicator={false}
+              >
                 {selectedDayTasks.length === 0 ? (
                   <Text style={styles.noTasksText}>Niciun task în această zi.</Text>
                 ) : (
@@ -193,6 +219,7 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
                     const subTasks = (task.subTasks || []).filter(
                       (st) => typeof st !== 'string' || st
                     );
+                    const timeRange = formatTaskTimeRange(task);
 
                     return (
                       <View key={task.id} style={styles.dayTask}>
@@ -222,14 +249,19 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
                             )}
                           </View>
                           <View style={styles.dayTaskRight}>
-                            <Text style={styles.dayTaskStatus}>
-                              {task.completed ? '✅' : '⏳'}
-                            </Text>
-                            {subTasks.length > 0 && (
-                              <Text style={styles.dayTaskExpand}>
-                                {isExpanded ? '▼' : '▶'}
+                            {timeRange ? (
+                              <Text style={styles.dayTaskTime}>{timeRange}</Text>
+                            ) : null}
+                            <View style={styles.dayTaskStatusRow}>
+                              <Text style={styles.dayTaskStatus}>
+                                {task.completed ? '✅' : '⏳'}
                               </Text>
-                            )}
+                              {subTasks.length > 0 && (
+                                <Text style={styles.dayTaskExpand}>
+                                  {isExpanded ? '▼' : '▶'}
+                                </Text>
+                              )}
+                            </View>
                           </View>
                         </TouchableOpacity>
 
@@ -294,6 +326,13 @@ const styles = StyleSheet.create({
     paddingBottom: 80,
     paddingLeft: 8,
   },
+  overlayExpanded: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingBottom: 0,
+    paddingLeft: 0,
+    padding: 16,
+  },
   card: {
     backgroundColor: '#fff',
     borderRadius: 20,
@@ -306,6 +345,12 @@ const styles = StyleSheet.create({
     shadowRadius: 20,
     elevation: 12,
   },
+  cardExpanded: {
+    width: '94%',
+    maxWidth: 960,
+    maxHeight: '92%',
+    padding: 24,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -314,6 +359,8 @@ const styles = StyleSheet.create({
   navBtn: { padding: 6 },
   navBtnText: { fontSize: 22, color: '#4A6CF7', fontWeight: '700' },
   monthLabel: { flex: 1, textAlign: 'center', fontSize: 14, fontWeight: '800', color: '#2C3E6B' },
+  expandBtn: { padding: 6, marginRight: 2 },
+  expandBtnText: { fontSize: 16, color: '#4A6CF7', fontWeight: '700' },
   closeBtn: { padding: 6 },
   closeBtnText: { fontSize: 16, color: '#9BA8C0', fontWeight: '700' },
 
@@ -343,6 +390,7 @@ const styles = StyleSheet.create({
   dayTasksSection: { borderTopWidth: 1, borderTopColor: '#F0F4FF', paddingTop: 10 },
   dayTasksTitle: { fontSize: 13, fontWeight: '700', color: '#2C3E6B', marginBottom: 8 },
   dayTasksList: { maxHeight: 220 },
+  dayTasksListExpanded: { maxHeight: 460 },
   noTasksText: { fontSize: 13, color: '#9BA8C0', textAlign: 'center', paddingVertical: 16 },
 
   dayTask: {
@@ -356,7 +404,9 @@ const styles = StyleSheet.create({
   dayTaskTitle: { fontSize: 13, fontWeight: '700', color: '#2C3E6B' },
   dayTaskTitleDone: { textDecorationLine: 'line-through', color: '#9BA8C0' },
   dayTaskCat: { fontSize: 11, marginTop: 2 },
-  dayTaskRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  dayTaskRight: { alignItems: 'flex-end', gap: 2 },
+  dayTaskTime: { fontSize: 11, color: '#4A6CF7', fontWeight: '700' },
+  dayTaskStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   dayTaskStatus: { fontSize: 14 },
   dayTaskExpand: { fontSize: 11, color: '#9BA8C0' },
 

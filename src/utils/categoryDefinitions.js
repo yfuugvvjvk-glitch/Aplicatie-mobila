@@ -34,6 +34,7 @@ export const SUBTASK_KINDS = {
   GYM: 'gym',
   MEDICATION: 'medication',
   MEDICAL_VISIT: 'medical_visit',
+  VICE: 'vice',
 
   // Studiu
   READING: 'reading',
@@ -104,6 +105,7 @@ export const CATEGORY_PRESETS = {
     { title: 'Sală de sport', kind: SUBTASK_KINDS.GYM },
     { title: 'Medicamente', kind: SUBTASK_KINDS.MEDICATION },
     { title: 'Vizită medicală', kind: SUBTASK_KINDS.MEDICAL_VISIT },
+    { title: 'Viciuri', kind: SUBTASK_KINDS.VICE },
   ],
   studiu: [
     { title: 'Lectură', kind: SUBTASK_KINDS.READING },
@@ -189,6 +191,7 @@ export const NO_OVERLAP_KINDS = new Set([
   SUBTASK_KINDS.BIRTHDAY,
   SUBTASK_KINDS.HOLIDAY,
   SUBTASK_KINDS.MEDICATION,
+  SUBTASK_KINDS.VICE,
   SUBTASK_KINDS.SHOPPING,
 ]);
 

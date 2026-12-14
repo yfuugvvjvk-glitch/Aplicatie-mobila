@@ -34,6 +34,10 @@ import {
   getHealthExercisePlan,
   getSubTaskPlanFields,
   getVisibleSubTaskDomainDetails,
+  isValidVice,
+  normalizeVices,
+  isValidRecycleTracker,
+  normalizeRecycleProgress,
 } from "../utils/subTaskPlans";
 import { DEMO_TEST_ACCOUNTS } from "../utils/demoAccounts";
 import {
@@ -548,6 +552,20 @@ export default function AddTaskScreen({ navigation, route }) {
           || endDate < startDate
         ) {
           newErrors.subTasks = `Completează numele, doza, orele și perioada pentru „${subTask.title}”.`;
+          break;
+        }
+      }
+      if (subTask.kind === 'vice') {
+        const vices = normalizeVices(subTask.domainDetails);
+        if (!vices.length || vices.some((vice) => !isValidVice(vice))) {
+          newErrors.subTasks = `Completează numele, cantitățile, unitatea și perioada pentru „${subTask.title}”.`;
+          break;
+        }
+      }
+      if (subTask.kind === 'recycle') {
+        const trackers = normalizeRecycleProgress(subTask.domainDetails);
+        if (trackers.length && trackers.some((item) => !isValidRecycleTracker(item))) {
+          newErrors.subTasks = `Completează numele, cantitățile, unitatea și perioada pentru urmărirea din „${subTask.title}”.`;
           break;
         }
       }
@@ -3433,6 +3451,24 @@ export default function AddTaskScreen({ navigation, route }) {
                       <Text style={styles.helperText}>
                         Greutate inițială: {item.metricValues?.body_weight_kg ?? '—'} kg
                       </Text>
+                    ) : null}
+                    {selectedCategoryName === 'sanatate' && item.kind === 'vice' ? (
+                      <View>
+                        {normalizeVices(item.domainDetails).map((vice) => (
+                          <Text key={vice.id} style={styles.helperText}>
+                            🚭 {vice.name} · {vice.startAmount} → {vice.targetAmount} {vice.unit} · {vice.periodStart} – {vice.periodEnd}
+                          </Text>
+                        ))}
+                      </View>
+                    ) : null}
+                    {item.kind === 'recycle' && normalizeRecycleProgress(item.domainDetails).length ? (
+                      <View>
+                        {normalizeRecycleProgress(item.domainDetails).map((tracker) => (
+                          <Text key={tracker.id} style={styles.helperText}>
+                            ♻️ {tracker.name} · {tracker.startAmount} → {tracker.targetAmount} {tracker.unit} · {tracker.periodStart} – {tracker.periodEnd}
+                          </Text>
+                        ))}
+                      </View>
                     ) : null}
                   </TouchableOpacity>
                   <View style={styles.subTaskActions}>

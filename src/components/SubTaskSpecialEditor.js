@@ -18,6 +18,8 @@ import {
   getCourseTotalCost,
   getCoursesDurationMinutes,
   getCoursesTotalCost,
+  normalizeVices,
+  normalizeRecycleProgress,
 } from '../utils/subTaskPlans';
 import { generateId } from '../utils/uuid';
 
@@ -704,6 +706,16 @@ function RecycleEditor({ domainDetails, onChange }) {
       ))}
       <TouchableOpacity style={s.addItemBtn} onPress={addItem}><Text style={s.addItemBtnText}>+ Adaugă material</Text></TouchableOpacity>
       {summary && <Text style={[s.hint, { color: '#27AE60', fontWeight: '600' }]}>♻️ {summary}</Text>}
+      <ProgressTrackersEditor
+        icon="♻️"
+        title="Progres reciclare (cantități zilnice)"
+        field="recycleProgress"
+        namePlaceholder="Material (ex: PET, hârtie)"
+        unitPlaceholder="Unitate (kg, bucăți)"
+        addLabel="+ Adaugă urmărire"
+        domainDetails={domainDetails}
+        onChange={onChange}
+      />
     </View>
   );
 }
@@ -921,6 +933,127 @@ function ProposalEditor({ domainDetails, onChange }) {
   );
 }
 
+// ─── Editor progres zilnic (Viciuri / Reciclare) ─────────────────────────────
+function ProgressTrackersEditor({
+  icon,
+  title,
+  field,
+  namePlaceholder,
+  unitPlaceholder,
+  addLabel,
+  domainDetails,
+  onChange,
+}) {
+  const normalize = field === 'vices' ? normalizeVices : normalizeRecycleProgress;
+  const items = normalize(domainDetails);
+  const emptyItem = () => ({
+    id: generateId(),
+    name: '',
+    startAmount: '',
+    targetAmount: '',
+    unit: '',
+    periodStart: '',
+    periodEnd: '',
+    reminderTime: '19:00',
+    entries: [],
+  });
+
+  const updateItem = (index, itemField, value) => {
+    const updated = items.map((item, i) => (i === index ? { ...item, [itemField]: value } : item));
+    onChange({ ...domainDetails, [field]: updated });
+  };
+  const addItem = () => onChange({ ...domainDetails, [field]: [...items, emptyItem()] });
+  const removeItem = (index) => onChange({ ...domainDetails, [field]: items.filter((_, i) => i !== index) });
+
+  return (
+    <View style={s.section}>
+      <Text style={s.sectionTitle}>{icon} {title}</Text>
+      <Text style={s.hint}>
+        Adaugă unul sau mai multe elemente. În fiecare zi vei nota cantitatea curentă,
+        iar progresul de la cantitatea de început spre țintă apare în grafic.
+      </Text>
+      {items.map((item, index) => (
+        <View key={item.id || index} style={[s.billRow, { borderLeftColor: '#E67E22' }]}>
+          <View style={s.financialAmountRow}>
+            <TextInput
+              style={[s.input, { flex: 1, marginBottom: 0 }]}
+              value={item.name}
+              onChangeText={(v) => updateItem(index, 'name', v)}
+              placeholder={namePlaceholder}
+            />
+            <TouchableOpacity style={s.removeBtn} onPress={() => removeItem(index)}>
+              <Text style={s.removeBtnText}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={s.financialAmountRow}>
+            <TextInput
+              style={[s.input, { flex: 1, marginBottom: 0 }]}
+              value={String(item.startAmount)}
+              onChangeText={(v) => /^\d*[.,]?\d*$/.test(v) && updateItem(index, 'startAmount', v)}
+              keyboardType="decimal-pad"
+              placeholder="Cantitate început"
+            />
+            <TextInput
+              style={[s.input, { flex: 1, marginBottom: 0, marginLeft: 6 }]}
+              value={String(item.targetAmount)}
+              onChangeText={(v) => /^\d*[.,]?\d*$/.test(v) && updateItem(index, 'targetAmount', v)}
+              keyboardType="decimal-pad"
+              placeholder="Cantitate finală (țintă)"
+            />
+            <TextInput
+              style={[s.input, { flex: 1, marginBottom: 0, marginLeft: 6 }]}
+              value={item.unit}
+              onChangeText={(v) => updateItem(index, 'unit', v)}
+              placeholder={unitPlaceholder}
+            />
+          </View>
+          <Text style={s.label}>Perioada</Text>
+          <View style={s.financialAmountRow}>
+            <DateField
+              style={{ flex: 1 }}
+              value={item.periodStart}
+              onChange={(v) => updateItem(index, 'periodStart', v)}
+              placeholder="De la (AAAA-LL-ZZ)"
+            />
+            <DateField
+              style={{ flex: 1, marginLeft: 6 }}
+              value={item.periodEnd}
+              onChange={(v) => updateItem(index, 'periodEnd', v)}
+              placeholder="Până la (AAAA-LL-ZZ)"
+            />
+          </View>
+          <Text style={s.label}>Ora reminderului zilnic</Text>
+          {Platform.OS === 'web' ? (
+            <input
+              type="time"
+              value={item.reminderTime || '19:00'}
+              onChange={(e) => updateItem(index, 'reminderTime', e.target.value)}
+              style={{ border: '1px solid #D0D8F0', borderRadius: 10, padding: 10, fontSize: 14 }}
+            />
+          ) : (
+            <TextInput
+              style={s.input}
+              value={item.reminderTime || ''}
+              onChangeText={(v) => updateItem(index, 'reminderTime', v)}
+              placeholder="HH:MM"
+              keyboardType="numeric"
+              maxLength={5}
+            />
+          )}
+        </View>
+      ))}
+      <TouchableOpacity style={s.addItemBtn} onPress={addItem}>
+        <Text style={s.addItemBtnText}>{addLabel}</Text>
+      </TouchableOpacity>
+      <Text style={s.hint}>
+        ⏰ Reminder zilnic la ora setată, în perioada aleasă. Folosește câmpul
+        „Cantitate azi” din detaliile taskului pentru a nota cantitatea zilnică —
+        progresul apare în grafic.
+      </Text>
+    </View>
+  );
+}
+
 // ─── Componentă principală ────────────────────────────────────────────────────
 export default function SubTaskSpecialEditor({ kind, domainDetails, onChange, availableMinutes }) {
   switch (kind) {
@@ -953,6 +1086,19 @@ export default function SubTaskSpecialEditor({ kind, domainDetails, onChange, av
       return <MedicationEditor domainDetails={domainDetails} onChange={onChange} />;
     case SUBTASK_KINDS.MEDICAL_VISIT:
       return <MedicalVisitEditor domainDetails={domainDetails} onChange={onChange} />;
+    case SUBTASK_KINDS.VICE:
+      return (
+        <ProgressTrackersEditor
+          icon="🚭"
+          title="Viciuri"
+          field="vices"
+          namePlaceholder="Nume viciu (ex: Fumat, Alcool)"
+          unitPlaceholder="Unitate (țigări, litri)"
+          addLabel="+ Adaugă viciu"
+          domainDetails={domainDetails}
+          onChange={onChange}
+        />
+      );
     case SUBTASK_KINDS.RECYCLE:
       return <RecycleEditor domainDetails={domainDetails} onChange={onChange} />;
     case SUBTASK_KINDS.READING:
