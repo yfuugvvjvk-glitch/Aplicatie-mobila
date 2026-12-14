@@ -2,9 +2,8 @@
  * Editor specializat pentru subtask-urile cu câmpuri speciale
  * Se afișează în locul editorului generic când subtask-ul are un kind special
  */
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  Alert,
   Platform,
   ScrollView,
   StyleSheet,
@@ -14,7 +13,46 @@ import {
   View,
 } from 'react-native';
 import { SUBTASK_KINDS, FINANCIAL_TYPES } from '../utils/categoryDefinitions';
+import {
+  getCourseDurationMinutes,
+  getCourseTotalCost,
+  getCoursesDurationMinutes,
+  getCoursesTotalCost,
+} from '../utils/subTaskPlans';
 import { generateId } from '../utils/uuid';
+
+// ─── Câmp dată (web: date picker, mobil: text) ────────────────────────────────
+function DateField({ value, onChange, placeholder, style }) {
+  if (Platform.OS === 'web') {
+    return (
+      <input
+        type="date"
+        value={value || ''}
+        onChange={(e) => onChange(e.target.value)}
+        style={{ border: '1px solid #D0D8F0', borderRadius: 10, padding: 10, fontSize: 14, ...(style || {}) }}
+      />
+    );
+  }
+  return (
+    <TextInput
+      style={[s.input, style]}
+      value={value || ''}
+      onChangeText={onChange}
+      placeholder={placeholder}
+      autoCapitalize="none"
+    />
+  );
+}
+
+function formatCourseDuration(minutes) {
+  if (!(minutes > 0)) return '0h';
+  const days = Math.floor(minutes / (24 * 60));
+  const hours = Math.floor((minutes - days * 24 * 60) / 60);
+  const mins = Math.round(minutes - days * 24 * 60 - hours * 60);
+  return [days ? `${days}z` : '', hours ? `${hours}h` : '', mins && !days ? `${mins}m` : '']
+    .filter(Boolean)
+    .join(' ') || '0h';
+}
 
 // ─── Câmp sumă + tip financiar ────────────────────────────────────────────────
 function FinancialItemRow({ item, index, onChange, onRemove, budgetKind }) {
@@ -297,56 +335,20 @@ function CarFuelEditor({ domainDetails, onChange }) {
 
 // ─── Editor Vacanță ───────────────────────────────────────────────────────────
 function VacationEditor({ domainDetails, onChange }) {
-  const hotels = domainDetails.hotels || [{ id: generateId(), name: '', address: '', pricePerNight: '', nights: '' }];
-  const totalBudget = Number(domainDetails.allocatedBudget || 0);
-  const totalCost = hotels.reduce((sum, h) => sum + (Number(h.pricePerNight) || 0) * (Number(h.nights) || 0), 0);
-  const overBudget = totalBudget > 0 && totalCost > totalBudget;
-
-  const updateHotel = (index, field, value) => {
-    const updated = hotels.map((h, i) => i === index ? { ...h, [field]: value } : h);
-    onChange({ ...domainDetails, hotels: updated });
-  };
-  const addHotel = () => onChange({ ...domainDetails, hotels: [...hotels, { id: generateId(), name: '', address: '', pricePerNight: '', nights: '' }] });
-  const removeHotel = (index) => { if (hotels.length === 1) return; onChange({ ...domainDetails, hotels: hotels.filter((_, i) => i !== index) }); };
-
   return (
     <View style={s.section}>
       <Text style={s.sectionTitle}>✈️ Planificare concediu</Text>
       <Text style={s.label}>Buget alocat (lei)</Text>
-      <TextInput style={s.input} value={String(domainDetails.allocatedBudget || '')} onChangeText={(v) => /^\d*\.?\d*$/.test(v) && onChange({ ...domainDetails, allocatedBudget: v })} keyboardType="decimal-pad" placeholder="ex: 2000.00" />
-
-      <Text style={s.label}>Hoteluri / Locații</Text>
-      {hotels.map((hotel, index) => (
-        <View key={hotel.id || index} style={s.hotelCard}>
-          <View style={s.financialAmountRow}>
-            <TextInput style={[s.input, { flex: 1 }]} value={hotel.name} onChangeText={(v) => updateHotel(index, 'name', v)} placeholder="Nume hotel/locație" />
-            <TouchableOpacity style={s.removeBtn} onPress={() => removeHotel(index)}>
-              <Text style={s.removeBtnText}>✕</Text>
-            </TouchableOpacity>
-          </View>
-          <TextInput style={s.input} value={hotel.address} onChangeText={(v) => updateHotel(index, 'address', v)} placeholder="Adresă / Localitate" />
-          <View style={s.financialAmountRow}>
-            <TextInput style={[s.input, { flex: 1 }]} value={String(hotel.pricePerNight || '')} onChangeText={(v) => /^\d*\.?\d*$/.test(v) && updateHotel(index, 'pricePerNight', v)} keyboardType="decimal-pad" placeholder="Preț/noapte (lei)" />
-            <TextInput style={[s.input, { flex: 1, marginLeft: 8 }]} value={String(hotel.nights || '')} onChangeText={(v) => /^\d*$/.test(v) && updateHotel(index, 'nights', v)} keyboardType="number-pad" placeholder="Nr. nopți" />
-          </View>
-          {Number(hotel.pricePerNight) > 0 && Number(hotel.nights) > 0 && (
-            <Text style={s.hotelSubtotal}>Subtotal: {(Number(hotel.pricePerNight) * Number(hotel.nights)).toFixed(2)} lei</Text>
-          )}
-        </View>
-      ))}
-      <TouchableOpacity style={s.addItemBtn} onPress={addHotel}>
-        <Text style={s.addItemBtnText}>+ Adaugă hotel/locație</Text>
-      </TouchableOpacity>
-
-      {totalCost > 0 && (
-        <View style={[s.totalBox, { borderColor: overBudget ? '#E74C3C' : '#27AE60' }]}>
-          <Text style={[s.totalLabel, { color: overBudget ? '#E74C3C' : '#27AE60' }]}>
-            Total estimat: {totalCost.toFixed(2)} lei
-            {overBudget ? ` ⚠️ Depășești bugetul cu ${(totalCost - totalBudget).toFixed(2)} lei!` : ''}
-          </Text>
-        </View>
-      )}
-      <Text style={s.hint}>⏰ Reminder configurat conform setărilor taskului</Text>
+      <TextInput
+        style={s.input}
+        value={String(domainDetails.allocatedBudget || '')}
+        onChangeText={(v) => /^\d*\.?\d*$/.test(v) && onChange({ ...domainDetails, allocatedBudget: v })}
+        keyboardType="decimal-pad"
+        placeholder="ex: 2000.00"
+      />
+      <Text style={s.hint}>
+        Hotelurile/cazările se adaugă în secțiunea „Hoteluri / cazări în această călătorie”, cu căutare automată după destinație, perioadă și bugetul alocat.
+      </Text>
     </View>
   );
 }
@@ -803,8 +805,124 @@ function ShoppingEditor({ domainDetails, onChange }) {
   );
 }
 
+// ─── Editor Cursuri ───────────────────────────────────────────────────────────
+function CourseEditor({ domainDetails, onChange, availableMinutes }) {
+  const emptyCourse = () => ({ id: generateId(), name: '', location: '', days: '', hours: '', sessions: '', pricePerSession: '', total: '' });
+  const courses = domainDetails.courses?.length ? domainDetails.courses : [emptyCourse()];
+
+  const updateCourse = (index, field, value) => {
+    const updated = courses.map((course, i) => i === index ? { ...course, [field]: value } : course);
+    onChange({ ...domainDetails, courses: updated });
+  };
+  const addCourse = () => onChange({ ...domainDetails, courses: [...courses, emptyCourse()] });
+  const removeCourse = (index) => {
+    if (courses.length === 1) return;
+    onChange({ ...domainDetails, courses: courses.filter((_, i) => i !== index) });
+  };
+
+  const totalDuration = getCoursesDurationMinutes(courses);
+  const grandTotal = getCoursesTotalCost(courses);
+  const allocated = Number(availableMinutes) || 0;
+  const overTime = allocated > 0 && totalDuration > allocated;
+
+  return (
+    <View style={s.section}>
+      <Text style={s.sectionTitle}>🎓 Cursuri</Text>
+      <Text style={s.hint}>
+        Adaugă unul sau mai multe cursuri. Durata totală (zile + ore) trebuie să încapă în intervalul subtaskului.
+      </Text>
+      {courses.map((course, index) => {
+        const courseDuration = getCourseDurationMinutes(course);
+        const courseTotal = getCourseTotalCost(course);
+        return (
+          <View key={course.id || index} style={[s.billRow, { borderLeftColor: '#9B59B6' }]}>
+            <View style={s.financialAmountRow}>
+              <TextInput style={[s.input, { flex: 1, marginBottom: 0 }]} value={course.name} onChangeText={(v) => updateCourse(index, 'name', v)} placeholder="Nume curs (ex: Engleză B2)" />
+              <TouchableOpacity style={s.removeBtn} onPress={() => removeCourse(index)}><Text style={s.removeBtnText}>✕</Text></TouchableOpacity>
+            </View>
+            <TextInput style={s.input} value={course.location} onChangeText={(v) => updateCourse(index, 'location', v)} placeholder="Locație (ex: online, București)" />
+            <View style={s.financialAmountRow}>
+              <TextInput style={[s.input, { flex: 1, marginBottom: 0 }]} value={String(course.days || '')} onChangeText={(v) => /^\d*$/.test(v) && updateCourse(index, 'days', v)} keyboardType="number-pad" placeholder="Durată (zile)" />
+              <TextInput style={[s.input, { flex: 1, marginBottom: 0, marginLeft: 6 }]} value={String(course.hours || '')} onChangeText={(v) => /^\d*$/.test(v) && updateCourse(index, 'hours', v)} keyboardType="number-pad" placeholder="Ore" />
+            </View>
+            <View style={s.financialAmountRow}>
+              <TextInput style={[s.input, { flex: 1, marginBottom: 0 }]} value={String(course.sessions || '')} onChangeText={(v) => /^\d*$/.test(v) && updateCourse(index, 'sessions', v)} keyboardType="number-pad" placeholder="Nr. ședințe" />
+              <TextInput style={[s.input, { flex: 1, marginBottom: 0, marginLeft: 6 }]} value={String(course.pricePerSession || '')} onChangeText={(v) => /^\d*\.?\d*$/.test(v) && updateCourse(index, 'pricePerSession', v)} keyboardType="decimal-pad" placeholder="Preț/ședință" />
+              <TextInput style={[s.input, { flex: 1, marginBottom: 0, marginLeft: 6 }]} value={String(course.total || '')} onChangeText={(v) => /^\d*\.?\d*$/.test(v) && updateCourse(index, 'total', v)} keyboardType="decimal-pad" placeholder="Preț total (opț.)" />
+            </View>
+            {(courseDuration > 0 || courseTotal > 0) && (
+              <Text style={[s.hint, { color: '#5A6A9A' }]}>
+                {courseDuration > 0 ? `⏱️ ${formatCourseDuration(courseDuration)}` : ''}
+                {courseDuration > 0 && courseTotal > 0 ? ' · ' : ''}
+                {courseTotal > 0 ? `💰 ${courseTotal.toFixed(2)} lei` : ''}
+              </Text>
+            )}
+          </View>
+        );
+      })}
+      <TouchableOpacity style={s.addItemBtn} onPress={addCourse}><Text style={s.addItemBtnText}>+ Adaugă curs</Text></TouchableOpacity>
+      {(totalDuration > 0 || grandTotal > 0) && (
+        <View style={[s.totalBox, { borderColor: overTime ? '#E74C3C' : '#27AE60' }]}>
+          <Text style={[s.totalLabel, { color: overTime ? '#E74C3C' : '#27AE60' }]}>
+            Durată totală: {formatCourseDuration(totalDuration)}
+            {allocated > 0 ? ` din ${formatCourseDuration(allocated)}` : ''}
+            {overTime ? ' ⚠️ Depășește intervalul subtaskului!' : ''}
+          </Text>
+          {grandTotal > 0 && (
+            <Text style={[s.totalLabel, { color: '#5A6A9B', marginTop: 4 }]}>Preț total: {grandTotal.toFixed(2)} lei</Text>
+          )}
+        </View>
+      )}
+      <Text style={s.hint}>💰 La finalizare, prețul total al cursurilor intră automat în Buget ca cheltuială.</Text>
+    </View>
+  );
+}
+
+// ─── Editor Propuneri (obiectiv cu progres) ───────────────────────────────────
+function ProposalEditor({ domainDetails, onChange }) {
+  const progress = Number(domainDetails.proposalProgress) || 0;
+  const target = Number(domainDetails.proposalTarget) || 0;
+  const remaining = Math.max(0, target - progress);
+
+  return (
+    <View style={s.section}>
+      <Text style={s.sectionTitle}>🎯 Propuneri / obiectiv</Text>
+      <Text style={s.label}>Nume propunere</Text>
+      <TextInput style={s.input} value={domainDetails.proposalName || ''} onChangeText={(v) => onChange({ ...domainDetails, proposalName: v })} placeholder="ex: Citesc 4 cărți" />
+      <Text style={s.label}>Câte (ținta de atins)</Text>
+      <TextInput style={s.input} value={String(domainDetails.proposalTarget || '')} onChangeText={(v) => /^\d*$/.test(v) && onChange({ ...domainDetails, proposalTarget: v })} keyboardType="number-pad" placeholder="ex: 4" />
+      <Text style={s.label}>Perioada</Text>
+      <View style={s.financialAmountRow}>
+        <DateField style={{ flex: 1 }} value={domainDetails.proposalPeriodStart || ''} onChange={(v) => onChange({ ...domainDetails, proposalPeriodStart: v })} placeholder="De la (AAAA-LL-ZZ)" />
+        <DateField style={{ flex: 1, marginLeft: 6 }} value={domainDetails.proposalPeriodEnd || ''} onChange={(v) => onChange({ ...domainDetails, proposalPeriodEnd: v })} placeholder="Până la (AAAA-LL-ZZ)" />
+      </View>
+      <Text style={s.label}>Ora reminderului zilnic</Text>
+      {Platform.OS === 'web' ? (
+        <input
+          type="time"
+          value={domainDetails.proposalReminderTime || '19:00'}
+          onChange={(e) => onChange({ ...domainDetails, proposalReminderTime: e.target.value })}
+          style={{ border: '1px solid #D0D8F0', borderRadius: 10, padding: 10, fontSize: 14 }}
+        />
+      ) : (
+        <TextInput style={s.input} value={domainDetails.proposalReminderTime || ''} onChangeText={(v) => onChange({ ...domainDetails, proposalReminderTime: v })} placeholder="HH:MM" keyboardType="numeric" maxLength={5} />
+      )}
+      {target > 0 && (
+        <View style={[s.totalBox, { borderColor: remaining > 0 ? '#E67E22' : '#27AE60' }]}>
+          <Text style={[s.totalLabel, { color: remaining > 0 ? '#E67E22' : '#27AE60' }]}>
+            Progres: {progress}/{target}{remaining > 0 ? ` · mai ai ${remaining}` : ' · țintă atinsă'}
+          </Text>
+        </View>
+      )}
+      <Text style={s.hint}>
+        ⏰ Reminder zilnic la ora setată, în perioada aleasă. Folosește butonul „+1” din lista de subtask-uri pentru a înregistra progresul. Subtaskul nu se poate finaliza până nu atingi ținta.
+      </Text>
+    </View>
+  );
+}
+
 // ─── Componentă principală ────────────────────────────────────────────────────
-export default function SubTaskSpecialEditor({ kind, domainDetails, onChange }) {
+export default function SubTaskSpecialEditor({ kind, domainDetails, onChange, availableMinutes }) {
   switch (kind) {
     case SUBTASK_KINDS.INCOME:
       return <BudgetEditor kind={kind} domainDetails={domainDetails} onChange={onChange} />;
@@ -839,6 +957,10 @@ export default function SubTaskSpecialEditor({ kind, domainDetails, onChange }) 
       return <RecycleEditor domainDetails={domainDetails} onChange={onChange} />;
     case SUBTASK_KINDS.READING:
       return <ReadingEditor domainDetails={domainDetails} onChange={onChange} />;
+    case SUBTASK_KINDS.COURSE:
+      return <CourseEditor domainDetails={domainDetails} onChange={onChange} availableMinutes={availableMinutes} />;
+    case SUBTASK_KINDS.PROPOSAL:
+      return <ProposalEditor domainDetails={domainDetails} onChange={onChange} />;
     case SUBTASK_KINDS.SHOPPING:
       return <ShoppingEditor domainDetails={domainDetails} onChange={onChange} />;
     default:

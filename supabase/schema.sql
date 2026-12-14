@@ -2435,4 +2435,59 @@ revoke all on function public.claim_due_task_notifications(integer)
   from public, anon, authenticated;
 grant execute on function public.claim_due_task_notifications(integer) to service_role;
 
+-- Snapshots partajate pentru conturile demo. Conturile demo NU sunt utilizatori
+-- autentificați în Supabase Auth, deci nu pot folosi tabelele `tasks`,
+-- `categories` etc. (protejate prin RLS pe `auth.uid()`). Pentru ca datele lor
+-- să se sincronizeze între dispozitive, întregul workspace este păstrat într-un
+-- singur rând per cont demo, accesat cu rolul `anon`.
+-- ATENȚIE: datele sunt exclusiv de demonstrație — nu pune informații reale aici.
+create table if not exists public.demo_snapshots (
+  demo_user_id text primary key,
+  data jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.demo_snapshots enable row level security;
+
+drop policy if exists "Demo clients manage shared snapshots" on public.demo_snapshots;
+create policy "Demo clients manage shared snapshots"
+  on public.demo_snapshots
+  for all
+  to anon, authenticated
+  using (true)
+  with check (true);
+
+grant select, insert, update, delete on public.demo_snapshots to anon, authenticated;
+
+-- Realtime: aplicația se abonează la modificările acestor tabele pentru
+-- sincronizare în timp real între dispozitive (offline-first + Realtime).
+-- `replica identity full` este necesar pentru ca filtrele (user_id) să
+-- funcționeze și pentru evenimentele de DELETE/UPDATE.
+alter table public.tasks replica identity full;
+alter table public.categories replica identity full;
+alter table public.activity_entries replica identity full;
+alter table public.demo_snapshots replica identity full;
+
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    begin
+      alter publication supabase_realtime add table public.tasks;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.categories;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.activity_entries;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.demo_snapshots;
+    exception when duplicate_object then null;
+    end;
+  end if;
+end $$;
+
 notify pgrst, 'reload schema';

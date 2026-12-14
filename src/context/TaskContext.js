@@ -29,7 +29,9 @@ import {
 } from '../utils/recurrence';
 import { generateId } from '../utils/uuid';
 import {
+  fetchDemoSnapshot,
   getSyncErrorMessage,
+  saveDemoSnapshot,
   saveOfflineChange,
   saveSupportChange,
   syncUserData,
@@ -40,6 +42,7 @@ import {
   requestNotificationPermission,
   refreshTaskNotifications,
   getDailyReminderConfig,
+  getReminderOffsetConfig,
 } from '../services/notifications';
 import {
   getHealthExerciseMetricKey,
@@ -48,6 +51,7 @@ import {
   getHealthExercisePlan,
   getVisibleSubTaskDomainDetails,
   getVisibleSubTaskPlanMetrics,
+  getCoursesTotalCost,
 } from '../utils/subTaskPlans';
 import {
   formatMedicationDose,
@@ -60,6 +64,7 @@ import {
   getDemoSessionUserId,
   hasDemoSession,
   isDemoUserId,
+  isSupabaseConfigured,
   requireSupabase,
   startDemoSession,
   supabase,
@@ -143,7 +148,7 @@ function mergeDemoSeedItems(currentItems, seededItems, getKey) {
   return mergedItems;
 }
 
-const DEMO_DATA_VERSION = 18;
+const DEMO_DATA_VERSION = 22;
 const DEMO_MESSAGE_TARGET = 100;
 
 function mergeDefaultCategories(currentCategories) {
@@ -170,19 +175,24 @@ function seedDemoData(data, userId) {
   }
 
   const seededTasks = createDemoSeedTasks();
-  const seedIds = new Set(seededTasks.map((task) => task.id));
-  data.tasks = (Array.isArray(data.tasks) ? data.tasks : []).filter((task) =>
-    seedIds.has(task.id)
-    || !String(task.recurrenceSeriesId || task.id || '').startsWith('demo-series-')
+  // Înlocuim integral datele demo (task-uri și mesaje) pentru ca modificările
+  // din generator să se reflecte și pentru conturile deja populate.
+  data.tasks = (Array.isArray(data.tasks) ? data.tasks : []).filter(
+    (task) => !String(task.id || '').startsWith('demo-')
   );
   data.tasks = mergeDemoSeedItems(
     data.tasks,
     seededTasks,
     (task) => task.id,
   );
+
+  const seededMessages = createDemoMessageSeed(seededTasks, DEMO_MESSAGE_TARGET, userId);
+  data.demoMessages = (Array.isArray(data.demoMessages) ? data.demoMessages : []).filter(
+    (message) => !String(message.id || '').startsWith('demo-message-')
+  );
   data.demoMessages = mergeDemoSeedItems(
-    Array.isArray(data.demoMessages) ? data.demoMessages : [],
-    createDemoMessageSeed(seededTasks, DEMO_MESSAGE_TARGET),
+    data.demoMessages,
+    seededMessages,
     (message) => message.id,
   );
   data.activityEntries = Array.isArray(data.activityEntries) ? data.activityEntries : [];
@@ -258,6 +268,7 @@ const COMPLETION_METRIC_LABELS = {
   study_minutes: ['Timp de studiu', 'minute'],
   studyMinutes: ['Timp de studiu', 'minute'],
   book_purchase_cost: ['Investiție în carte nouă', 'lei'],
+  course_total_cost: ['Preț total cursuri', 'lei'],
   total_cost: ['Cost total', 'lei'],
   actual_cost: ['Cost efectiv', 'lei'],
   items_count: ['Produse cumpărate', 'produse'],
@@ -320,7 +331,9 @@ function getCompletionMetricFields(categoryName, subTask) {
       unit: 'secunde',
     },
   ]);
-  const keys = subTask?.kind === 'medication' && category === 'sanatate'
+  const keys = subTask?.kind === 'course' && category === 'dezvoltarepersonala'
+    ? ['course_total_cost']
+    : subTask?.kind === 'medication' && category === 'sanatate'
     ? ['doses_taken', 'doses_missed']
     : healthExerciseFields.length
     ? healthExerciseFields.map((field) => field.key)
@@ -431,6 +444,10 @@ function getPlannedCompletionMetrics(categoryName, subTask) {
     addNumber('pages_read', domainDetails.pagesRead);
     addNumber('total_pages', domainDetails.totalPages);
     addNumber('study_minutes', domainDetails.studyMinutes);
+    if (subTask?.kind === 'course') {
+      const coursesTotal = getCoursesTotalCost(domainDetails.courses || []);
+      if (coursesTotal > 0) plannedMetrics.course_total_cost = coursesTotal;
+    }
   }
 
   if (category === 'aniversari' || category === 'sarbatori') addNumber('actual_cost', domainDetails.giftPrice);
@@ -445,6 +462,20 @@ function getPlannedCompletionMetrics(categoryName, subTask) {
   }
 
   return plannedMetrics;
+}
+
+// La finalizarea unui subtask „Cursuri”, prețul total intră în Buget ca cheltuială.
+function buildCourseCompletionDomainDetails(subTask, review) {
+  if (subTask?.kind !== 'course') return null;
+  if (!review?.completed) return { finalAmount: null, finalBudgetKind: null };
+  const raw = review.actualMetricValues?.course_total_cost;
+  let total = Number(raw);
+  if (!Number.isFinite(total) || total <= 0) {
+    const courses = getVisibleSubTaskDomainDetails('dezvoltarepersonala', subTask.domainDetails).courses || [];
+    total = getCoursesTotalCost(courses);
+  }
+  if (!Number.isFinite(total) || total <= 0) return { finalAmount: null, finalBudgetKind: null };
+  return { finalAmount: total, finalBudgetKind: 'expense', finalType: 'education' };
 }
 
 function taskReducer(state, action) {
@@ -569,6 +600,11 @@ export const TaskProvider = ({ children }) => {
   const taskCreateRef = useRef(null);
   const departmentTaskMutationRef = useRef(null);
   const recurrenceGenerationRef = useRef(new Set());
+  // Sincronizarea conturilor demo: ultima versiune publicată în cloud per cont
+  // demo, plus coada de publicare cu debounce (evită cereri la fiecare tastă).
+  const demoPushedAtRef = useRef(new Map());
+  const demoPushTimersRef = useRef(new Map());
+  const demoPendingDataRef = useRef(new Map());
 
   useEffect(() => {
     currentUserIdRef.current = currentUserId;
@@ -580,7 +616,7 @@ export const TaskProvider = ({ children }) => {
 
   useEffect(() => {
     if (!currentUserId) return undefined;
-    if (typeof window === 'undefined') return undefined;
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
 
     let active = true;
     const reloadDemoCache = async () => {
@@ -619,8 +655,123 @@ export const TaskProvider = ({ children }) => {
     dispatch({ type: ACTIONS.SET_SYNC, payload: { pendingChanges: changes.length } });
   };
 
+  // Aplică în aplicație snapshot-ul demo primit din cloud.
+  const adoptDemoSnapshot = useCallback(async (userId, remote) => {
+    const remoteData = remote?.data;
+    if (!remoteData || !Array.isArray(remoteData.tasks)) return null;
+    // Nu suprascriem seed-ul local cu un snapshot generat de o versiune mai veche
+    // a datelor demo (ex. după reducerea numărului de task-uri).
+    if ((Number(remoteData.demoDataVersion) || 0) < DEMO_DATA_VERSION) return null;
+    await saveCachedData(userId, remoteData);
+    if (remote?.updatedAt) demoPushedAtRef.current.set(userId, remote.updatedAt);
+    if (currentUserIdRef.current === userId) {
+      dispatch({ type: ACTIONS.SET_DATA, payload: remoteData });
+      dispatch({
+        type: ACTIONS.SET_SYNC,
+        payload: { syncStatus: 'synced', syncError: '', pendingChanges: 0 },
+      });
+    }
+    return remoteData;
+  }, []);
+
+  // Publică în cloud starea locală a unui cont demo (cu debounce).
+  const scheduleDemoPush = useCallback((userId, data) => {
+    if (!isSupabaseConfigured || !isDemoUserId(userId)) return;
+    demoPendingDataRef.current.set(userId, data);
+    const existing = demoPushTimersRef.current.get(userId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(async () => {
+      demoPushTimersRef.current.delete(userId);
+      const queued = demoPendingDataRef.current.get(userId);
+      demoPendingDataRef.current.delete(userId);
+      if (!queued) return;
+      try {
+        const updatedAt = await saveDemoSnapshot(userId, queued);
+        if (!updatedAt) return;
+        demoPushedAtRef.current.set(userId, updatedAt);
+        if (currentUserIdRef.current === userId) {
+          dispatch({
+            type: ACTIONS.SET_SYNC,
+            payload: { syncStatus: 'synced', syncError: '', pendingChanges: 0 },
+          });
+        }
+      } catch (error) {
+        if (currentUserIdRef.current === userId) {
+          dispatch({
+            type: ACTIONS.SET_SYNC,
+            payload: { syncStatus: 'local', syncError: getSyncErrorMessage(error) },
+          });
+        }
+      }
+    }, 700);
+    demoPushTimersRef.current.set(userId, timer);
+  }, []);
+
+  // Salvează local datele unui cont demo și le publică în cloud.
+  const commitDemoData = useCallback(async (userId, data) => {
+    await saveCachedData(userId, data);
+    scheduleDemoPush(userId, data);
+    return data;
+  }, [scheduleDemoPush]);
+
+  // Trage snapshot-ul demo din cloud (folosit la polling / reconectare / manual).
+  const refreshDemoSnapshot = useCallback(async (userId) => {
+    if (!userId || !isDemoUserId(userId) || !isSupabaseConfigured) return;
+    try {
+      const remote = await fetchDemoSnapshot(userId);
+      if (!remote?.data || !Array.isArray(remote.data.tasks)) return;
+      const remoteAt = remote.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+      const localAt = new Date(demoPushedAtRef.current.get(userId) || 0).getTime();
+      if (remoteAt && remoteAt <= localAt) return;
+      await adoptDemoSnapshot(userId, remote);
+    } catch (error) {
+      if (currentUserIdRef.current === userId) {
+        dispatch({
+          type: ACTIONS.SET_SYNC,
+          payload: { syncStatus: 'local', syncError: getSyncErrorMessage(error) },
+        });
+      }
+    }
+  }, [adoptDemoSnapshot]);
+
+  // La autentificare: preia snapshot-ul demo din cloud sau publică datele locale.
+  const pullDemoSnapshot = useCallback(async (userId, localData = null) => {
+    if (!userId || !isDemoUserId(userId) || !isSupabaseConfigured) return;
+    try {
+      const remote = await fetchDemoSnapshot(userId);
+      // Adoptăm snapshot-ul din cloud doar dacă e la o versiune validă; altfel
+      // publicăm datele locale proaspăt regenerate peste cel vechi.
+      const adopted = await adoptDemoSnapshot(userId, remote);
+      if (adopted) return;
+      const local = localData || await getCachedData(userId);
+      const updatedAt = await saveDemoSnapshot(userId, local);
+      if (updatedAt) demoPushedAtRef.current.set(userId, updatedAt);
+      if (currentUserIdRef.current === userId) {
+        dispatch({
+          type: ACTIONS.SET_SYNC,
+          payload: { syncStatus: 'synced', syncError: '', pendingChanges: 0 },
+        });
+      }
+    } catch (error) {
+      if (currentUserIdRef.current === userId) {
+        dispatch({
+          type: ACTIONS.SET_SYNC,
+          payload: { syncStatus: 'local', syncError: getSyncErrorMessage(error) },
+        });
+      }
+    }
+  }, [adoptDemoSnapshot]);
+
   const refreshData = useCallback(async (userId = currentUserIdRef.current) => {
-    if (!userId || !supabase || isDemoUserId(userId)) return;
+    if (!userId || !supabase) return;
+    if (isDemoUserId(userId)) {
+      dispatch({
+        type: ACTIONS.SET_SYNC,
+        payload: { syncStatus: 'syncing', syncError: '' },
+      });
+      await refreshDemoSnapshot(userId);
+      return;
+    }
     const supportSession = supportSessionRef.current;
     const isSupportUser = supportSession?.targetUserId === userId;
     if (isSupportUser && Date.parse(supportSession.expiresAt) <= Date.now()) return;
@@ -665,7 +816,7 @@ export const TaskProvider = ({ children }) => {
         },
       });
     }
-  }, []);
+  }, [refreshDemoSnapshot]);
 
   useEffect(() => {
     let active = true;
@@ -752,7 +903,7 @@ export const TaskProvider = ({ children }) => {
           const user = {
             id: userId,
             name: account?.name || await getDemoSessionName(),
-            email: account?.email || 'Date păstrate doar pe acest dispozitiv',
+            email: account?.email || 'Date demo sincronizate între dispozitive',
             createdAt: new Date().toISOString(),
             isDemo: true,
             demoRole: account?.role || 'demo',
@@ -768,6 +919,7 @@ export const TaskProvider = ({ children }) => {
             type: ACTIONS.SET_SYNC,
             payload: { syncStatus: 'local', syncError: '', pendingChanges: 0 },
           });
+          pullDemoSnapshot(user.id, data).catch(() => {});
           return;
         }
       } catch (error) {
@@ -785,7 +937,7 @@ export const TaskProvider = ({ children }) => {
     return () => {
       active = false;
     };
-  }, [refreshData]);
+  }, [refreshData, pullDemoSnapshot]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -801,6 +953,96 @@ export const TaskProvider = ({ children }) => {
     });
     return () => subscription.remove();
   }, [currentUserId, refreshData, state.tasks]);
+
+  // Sincronizare în timp real între dispozitive (Supabase Realtime).
+  // Când alt dispozitiv modifică taskurile / categoriile / activitățile
+  // aceluiași cont, datele locale se reîncarcă automat. Se aplică doar
+  // conturilor reale (conturile demo nu trec prin Supabase). La reconectare
+  // canalul se re-abonează și declanșează o reîncărcare completă.
+  useEffect(() => {
+    if (!supabase || !currentUserId || state.user?.isDemo || isDemoUserId(currentUserId)) {
+      return undefined;
+    }
+    if (state.supportSession) return undefined;
+    let debounceTimer = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        refreshData(currentUserId).catch(() => {});
+      }, 600);
+    };
+    const clearTimer = () => {
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+    };
+    const channel = supabase
+      .channel(`sync-${currentUserId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tasks', filter: `user_id=eq.${currentUserId}` },
+        scheduleRefresh,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'categories', filter: `user_id=eq.${currentUserId}` },
+        scheduleRefresh,
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'activity_entries', filter: `user_id=eq.${currentUserId}` },
+        scheduleRefresh,
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') scheduleRefresh();
+      });
+
+    return () => {
+      clearTimer();
+      supabase.removeChannel(channel);
+    };
+  }, [currentUserId, state.user?.isDemo, state.supportSession, refreshData]);
+
+  // Sincronizare cont demo între dispozitive: snapshot partajat în cloud
+  // (`demo_snapshots`). Realtime acolo unde este disponibil + polling periodic
+  // ca plasă de siguranță.
+  useEffect(() => {
+    if (!supabase || !currentUserId || !state.user?.isDemo || !isDemoUserId(currentUserId)) {
+      return undefined;
+    }
+    let cancelled = false;
+    const syncNow = () => {
+      if (cancelled) return;
+      refreshDemoSnapshot(currentUserId).catch(() => {});
+    };
+    syncNow();
+    const pollTimer = setInterval(syncNow, 10000);
+    let channel = null;
+    try {
+      channel = supabase
+        .channel(`demo-sync-${currentUserId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'demo_snapshots',
+            filter: `demo_user_id=eq.${currentUserId}`,
+          },
+          syncNow,
+        )
+        .subscribe();
+    } catch (error) {
+      console.warn('Sincronizarea demo în timp real nu este disponibilă:', error?.message);
+    }
+    return () => {
+      cancelled = true;
+      clearInterval(pollTimer);
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [currentUserId, state.user?.isDemo, refreshDemoSnapshot]);
 
   const mutate = async (entity, operation, record, action) => {
     if (!state.user) throw new Error('Autentifică-te pentru a modifica datele.');
@@ -819,13 +1061,9 @@ export const TaskProvider = ({ children }) => {
       const records = operation === 'delete'
         ? cached[key].filter((item) => item.id !== record.id)
         : [...cached[key].filter((item) => item.id !== record.id), record];
-      await saveCachedData(state.user.id, { ...cached, [key]: records });
+      await commitDemoData(state.user.id, { ...cached, [key]: records });
       if (currentUserIdRef.current !== state.user.id) return;
       dispatch(action);
-      dispatch({
-        type: ACTIONS.SET_SYNC,
-        payload: { syncStatus: 'local', syncError: '', pendingChanges: 0 },
-      });
       return;
     }
     await saveOfflineChange(state.user.id, entity, operation, record);
@@ -843,6 +1081,7 @@ export const TaskProvider = ({ children }) => {
       || (task.hasReminder && task.reminderAt)
       || hasSubTaskReminder
       || Boolean(getDailyReminderConfig(task))
+      || Boolean(getReminderOffsetConfig(task))
     )) {
       requestNotificationPermission().then((granted) => {
         if (granted) return scheduleTaskNotification(task);
@@ -866,6 +1105,7 @@ export const TaskProvider = ({ children }) => {
         || (task.hasReminder && task.reminderAt)
         || hasSubTaskReminder
         || Boolean(getDailyReminderConfig(task))
+        || Boolean(getReminderOffsetConfig(task))
       )) {
         return requestNotificationPermission().then((granted) => {
           if (granted) return scheduleTaskNotification(task);
@@ -878,6 +1118,39 @@ export const TaskProvider = ({ children }) => {
       type: ACTIONS.UPDATE_TASK,
       payload: task,
     });
+  };
+
+  // La editarea unui task dintr-o serie ciclică, modificările se aplică seriei
+  // curente și aparițiilor viitoare, nu și celor deja trecute. Aparițiile
+  // viitoare se recalculează din versiunea editată (păstrând aceleași id-uri
+  // deterministe), astfel încât conținutul nou ajunge în toată continuarea seriei.
+  const updateTaskWithSeries = async (task) => {
+    await updateTask(task);
+    const seriesId = task.recurrenceSeriesId;
+    const frequency = task.taskRecurrence || 'none';
+    if (!seriesId || frequency === 'none' || task.recurrenceStopped) return;
+    const series = state.tasks.filter((item) =>
+      (item.recurrenceSeriesId || item.id) === seriesId,
+    );
+    const maxIndex = series.reduce(
+      (max, item) => Math.max(max, Number(item.recurrenceIndex) || 0),
+      Number(task.recurrenceIndex) || 0,
+    );
+    let current = task;
+    let guard = 0;
+    while ((Number(current.recurrenceIndex) || 0) < maxIndex && guard < 500) {
+      const next = createNextTaskOccurrence(current);
+      if (!next) break;
+      const stale = series.find((item) => item.id === next.id);
+      await updateTask({
+        ...next,
+        createdAt: stale?.createdAt || next.createdAt,
+        completed: stale?.completed || false,
+        completedAt: stale?.completedAt || null,
+      });
+      current = next;
+      guard += 1;
+    }
   };
 
   const deleteTask = async (id) => {
@@ -1094,8 +1367,12 @@ export const TaskProvider = ({ children }) => {
       if (typeof item === 'string') return item;
       const review = allResponses[item.id];
       if (!review) return item;
+      const courseDomainDetails = buildCourseCompletionDomainDetails(item, review);
       return {
         ...item,
+        ...(courseDomainDetails
+          ? { domainDetails: { ...item.domainDetails, ...courseDomainDetails } }
+          : {}),
         completed: review.completed,
         completedAt: review.completed ? review.reviewedAt : null,
         completionReview: {
@@ -1150,6 +1427,13 @@ export const TaskProvider = ({ children }) => {
     );
     if (!currentSubTask) throw new Error('Subtask-ul nu a fost găsit.');
     if (!currentSubTask.completed) {
+      if (currentSubTask.kind === 'proposal') {
+        const target = Number(currentSubTask.domainDetails?.proposalTarget) || 0;
+        const progress = Number(currentSubTask.domainDetails?.proposalProgress) || 0;
+        if (target > 0 && progress < target) {
+          throw new Error(`Propunerea nu poate fi finalizată până atingi ținta (${progress}/${target}). Folosește butonul „+1”.`);
+        }
+      }
       openCompletionReview(task, [currentSubTask], false);
       return;
     }
@@ -1160,6 +1444,31 @@ export const TaskProvider = ({ children }) => {
           completed: !item.completed,
           completedAt: !item.completed ? new Date().toISOString() : null,
           completionReview: null,
+        }
+        : item
+    );
+    await updateTask({ ...task, subTasks });
+  };
+
+  const incrementProposalProgress = async (taskId, subTaskId) => {
+    const task = state.tasks.find((item) => item.id === taskId);
+    if (!task) throw new Error('Task-ul nu a fost găsit.');
+    const targetSubTask = (task.subTasks || []).find((item) =>
+      typeof item !== 'string' && item.id === subTaskId,
+    );
+    if (!targetSubTask) throw new Error('Subtask-ul nu a fost găsit.');
+    if (targetSubTask.completed) return;
+    const target = Number(targetSubTask.domainDetails?.proposalTarget) || 0;
+    const progress = Number(targetSubTask.domainDetails?.proposalProgress) || 0;
+    if (target > 0 && progress >= target) return;
+    const subTasks = (task.subTasks || []).map((item) =>
+      typeof item !== 'string' && item.id === subTaskId
+        ? {
+          ...item,
+          domainDetails: {
+            ...item.domainDetails,
+            proposalProgress: target > 0 ? Math.min(target, progress + 1) : progress + 1,
+          },
         }
         : item
     );
@@ -1189,6 +1498,48 @@ export const TaskProvider = ({ children }) => {
       type: ACTIONS.DELETE_CATEGORY,
       payload: id,
     });
+  };
+
+  // Importă task-uri și categorii dintr-un fișier JSON exportat anterior,
+  // pentru transferul datelor între dispozitive. Se face merge: se adaugă doar
+  // înregistrările care nu există deja (după id), astfel încât re-importul
+  // aceluiași fișier să nu creeze duplicate.
+  const importTasks = async (payload) => {
+    assertWritable();
+    const incomingTasks = Array.isArray(payload?.tasks) ? payload.tasks : [];
+    const incomingCategories = Array.isArray(payload?.categories) ? payload.categories : [];
+    const existingCategoryIds = new Set(state.categories.map((item) => String(item.id)));
+    const existingTaskIds = new Set(state.tasks.map((item) => String(item.id)));
+
+    let categoriesAdded = 0;
+    for (const category of incomingCategories) {
+      if (!category || category.id == null) continue;
+      if (existingCategoryIds.has(String(category.id))) continue;
+      await mutate('category', 'upsert', category, {
+        type: ACTIONS.ADD_CATEGORY,
+        payload: category,
+      });
+      existingCategoryIds.add(String(category.id));
+      categoriesAdded += 1;
+    }
+
+    let tasksAdded = 0;
+    let tasksSkipped = 0;
+    for (const task of incomingTasks) {
+      if (!task || task.id == null) continue;
+      if (existingTaskIds.has(String(task.id))) {
+        tasksSkipped += 1;
+        continue;
+      }
+      await mutate('task', 'upsert', task, {
+        type: ACTIONS.ADD_TASK,
+        payload: task,
+      });
+      existingTaskIds.add(String(task.id));
+      tasksAdded += 1;
+    }
+
+    return { categoriesAdded, tasksAdded, tasksSkipped };
   };
 
   const canAccessDepartment = (departmentId) => (
@@ -1250,16 +1601,14 @@ export const TaskProvider = ({ children }) => {
     const cached = await getCachedData(user.id);
     if (!user.isDemo) await queueChange(user.id, entity, operation, record);
     const updated = updateCache(cached);
-    await saveCachedData(user.id, updated);
+    if (user.isDemo) {
+      await commitDemoData(user.id, updated);
+    } else {
+      await saveCachedData(user.id, updated);
+    }
     if (currentUserIdRef.current !== user.id) return;
     dispatch({ type: ACTIONS.SET_DATA, payload: updated });
-    if (user.isDemo) {
-      dispatch({
-        type: ACTIONS.SET_SYNC,
-        payload: { syncStatus: 'local', syncError: '', pendingChanges: 0 },
-      });
-      return;
-    }
+    if (user.isDemo) return;
     await updatePendingCount(user.id);
     await refreshData(user.id);
   };
@@ -1325,6 +1674,7 @@ export const TaskProvider = ({ children }) => {
       || (record.hasReminder && record.reminderAt)
       || hasSubTaskReminder
       || Boolean(getDailyReminderConfig(record))
+      || Boolean(getReminderOffsetConfig(record))
     )) {
       requestNotificationPermission().then((granted) => {
         if (granted) return scheduleTaskNotification(record);
@@ -1849,7 +2199,7 @@ export const TaskProvider = ({ children }) => {
             : member
         ),
       };
-      await saveCachedData(state.user.id, updated);
+      await commitDemoData(state.user.id, updated);
       if (currentUserIdRef.current === state.user.id) {
         dispatch({ type: ACTIONS.SET_DATA, payload: updated });
       }
@@ -1980,7 +2330,7 @@ export const TaskProvider = ({ children }) => {
         { role }
       ),
     };
-    await saveCachedData(state.user.id, updated);
+    await commitDemoData(state.user.id, updated);
     if (currentUserIdRef.current === state.user.id) {
       dispatch({ type: ACTIONS.SET_DATA, payload: updated });
     }
@@ -2059,7 +2409,7 @@ export const TaskProvider = ({ children }) => {
         {}
       ),
     };
-    await saveCachedData(state.user.id, updated);
+    await commitDemoData(state.user.id, updated);
     if (currentUserIdRef.current === state.user.id) {
       dispatch({ type: ACTIONS.SET_DATA, payload: updated });
     }
@@ -2192,6 +2542,7 @@ export const TaskProvider = ({ children }) => {
         type: ACTIONS.SET_SYNC,
         payload: { syncStatus: 'local', syncError: '', pendingChanges: 0 },
       });
+      pullDemoSnapshot(user.id, data).catch(() => {});
       return;
     }
 
@@ -2214,7 +2565,7 @@ export const TaskProvider = ({ children }) => {
     const user = {
       id: DEMO_USER_ID,
       name: account?.name || 'Utilizator demo',
-      email: account?.email || 'Date păstrate doar pe acest dispozitiv',
+      email: account?.email || 'Date demo sincronizate între dispozitive',
       createdAt: new Date().toISOString(),
       isDemo: true,
       demoRole: account?.role || 'demo',
@@ -2230,6 +2581,7 @@ export const TaskProvider = ({ children }) => {
       type: ACTIONS.SET_SYNC,
       payload: { syncStatus: 'local', syncError: '', pendingChanges: 0 },
     });
+    pullDemoSnapshot(user.id, data).catch(() => {});
   };
 
   const register = async ({ name, email, password }) => {
@@ -2442,7 +2794,7 @@ export const TaskProvider = ({ children }) => {
     if (!state.user) throw new Error('Autentifică-te pentru a modifica profilul.');
 
     if (state.user.isDemo) {
-      await startDemoSession(trimmedName);
+      await startDemoSession(trimmedName, state.user.id);
       dispatch({ type: ACTIONS.SET_USER, payload: { ...state.user, name: trimmedName } });
       return;
     }
@@ -2510,7 +2862,7 @@ export const TaskProvider = ({ children }) => {
     }
 
     if (state.user.isDemo) {
-      await startDemoSession(trimmedName);
+      await startDemoSession(trimmedName, state.user.id);
       dispatch({
         type: ACTIONS.SET_USER,
         payload: { ...state.user, name: trimmedName, phone, address, avatarUrl },
@@ -2595,7 +2947,7 @@ export const TaskProvider = ({ children }) => {
           ? cached.demoMessages.filter((item) => item.id !== message.id)
           : []),
       ];
-      await saveCachedData(account.id, { ...cached, tasks: nextTasks, demoMessages });
+      await commitDemoData(account.id, { ...cached, tasks: nextTasks, demoMessages });
     }
 
     dispatch({
@@ -2609,7 +2961,8 @@ export const TaskProvider = ({ children }) => {
   };
 
   const broadcastDemoSync = () => {
-    if (typeof window !== 'undefined') {
+    // Pe Android/Hermes `window` poate exista, dar fără `dispatchEvent`.
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new Event('TaskManagerDemoSync'));
     }
   };
@@ -2670,7 +3023,7 @@ export const TaskProvider = ({ children }) => {
           ? cached.demoMessages.filter((item) => item.id !== message.id)
           : []),
       ];
-      await saveCachedData(account.id, { ...cached, tasks, demoMessages: accountMessages });
+      await commitDemoData(account.id, { ...cached, tasks, demoMessages: accountMessages });
     }
 
     dispatch({
@@ -2729,7 +3082,7 @@ export const TaskProvider = ({ children }) => {
               }
               : message.taskSnapshot,
           });
-      await saveCachedData(account.id, { ...cached, tasks, demoMessages });
+      await commitDemoData(account.id, { ...cached, tasks, demoMessages });
     }
 
     const updatedTasks = state.tasks.map(updateTask);
@@ -2749,7 +3102,7 @@ export const TaskProvider = ({ children }) => {
       const cached = await getCachedData(account.id);
       const demoMessages = (Array.isArray(cached.demoMessages) ? cached.demoMessages : [])
         .filter((message) => message.id !== messageId);
-      await saveCachedData(account.id, { ...cached, demoMessages });
+      await commitDemoData(account.id, { ...cached, demoMessages });
     }
     const updatedMessages = (state.demoMessages || []).filter((message) => message.id !== messageId);
     dispatch({ type: ACTIONS.SET_DATA, payload: { ...state, demoMessages: updatedMessages } });
@@ -2764,7 +3117,7 @@ export const TaskProvider = ({ children }) => {
         .map((message) => message.id === messageId
           ? { ...message, text: text.trim(), updatedAt: new Date().toISOString(), status: 'edited' }
           : message);
-      await saveCachedData(account.id, { ...cached, demoMessages });
+      await commitDemoData(account.id, { ...cached, demoMessages });
     }
     const updatedMessages = (state.demoMessages || []).map((message) => message.id === messageId
       ? { ...message, text: text.trim(), updatedAt: new Date().toISOString(), status: 'edited' }
@@ -2869,6 +3222,7 @@ export const TaskProvider = ({ children }) => {
           ...state,
           addTask,
           updateTask,
+          updateTaskWithSeries,
           deleteTask,
           addActivityEntry,
           updateActivityEntry,
@@ -2894,10 +3248,12 @@ export const TaskProvider = ({ children }) => {
           respondToDepartmentTaskChange,
           toggleTask,
           toggleSubTask,
+          incrementProposalProgress,
           submitCompletionReview,
           addCategory,
           updateCategory,
           deleteCategory,
+          importTasks,
           login,
           continueAsDemo,
           register,

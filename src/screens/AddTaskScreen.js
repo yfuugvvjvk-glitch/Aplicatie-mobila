@@ -2,7 +2,7 @@
  * Ecran pentru adăugarea sau editarea unui task
  * Refolosit atât pentru creare cât și pentru editare
  */
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import {
   Keyboard,
   Platform,
   Alert,
+  Linking,
 } from "react-native";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -43,6 +44,7 @@ import {
 import { INCOME_TYPES, EXPENSE_TYPES } from "../utils/budgetUtils";
 import { getCategoryPresets, SUBTASK_KINDS } from "../utils/categoryDefinitions";
 import SubTaskSpecialEditor, { hasSpecialEditor } from "../components/SubTaskSpecialEditor";
+import { searchHotels } from "../services/hotelSearch";
 
 const PRIORITIES = [
   { key: "low", label: "Scăzută", color: "#27AE60", icon: "🟢" },
@@ -60,6 +62,30 @@ function toLocalDateTimeValue(date) {
   if (!date) return '';
   const pad = (value) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function toIsoDateValue(date) {
+  if (!date) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// Construiește linkuri de rezervare (Booking / Trivago / Google Maps) pentru un
+// hotel, cu perioada selectată la subtask (check-in / check-out) când există.
+function buildHotelBookingLinks(hotel, checkIn, checkOut) {
+  const query = [hotel?.name, hotel?.location].map((part) => String(part || '').trim()).filter(Boolean).join(' ');
+  const encoded = encodeURIComponent(query);
+  const checkInIso = toIsoDateValue(checkIn);
+  const checkOutIso = toIsoDateValue(checkOut);
+  const bookingParams = [`ss=${encoded}`];
+  if (checkInIso && checkOutIso) {
+    bookingParams.push(`checkin=${checkInIso}`, `checkout=${checkOutIso}`, 'group_adults=2', 'no_rooms=1', 'group_children=0');
+  }
+  return [
+    { key: 'booking', label: '🌐 Booking.com', url: `https://www.booking.com/searchresults.ro.html?${bookingParams.join('&')}` },
+    { key: 'trivago', label: '🌐 Trivago', url: `https://www.trivago.ro/ro/srl?query=${encoded}` },
+    { key: 'maps', label: '🌐 Google Maps', url: `https://www.google.com/maps/search/?api=1&query=${encoded}` },
+  ];
 }
 
 function normalizeCategory(value) {
@@ -199,12 +225,37 @@ function getLocalDateValue(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+function getStartOfToday() {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  return now;
+}
+
+// Returnează taskurile care se suprapun ca perioadă cu intervalul [start, end],
+// indiferent de categoria din care fac parte.
+function findOverlappingTasks(taskList, start, end, ignoreId) {
+  if (!start) return [];
+  const rangeStart = new Date(start);
+  const rangeEnd = end ? new Date(end) : rangeStart;
+  return (taskList || []).filter((task) => {
+    if (task.id === ignoreId) return false;
+    const otherStart = task.startsAt
+      ? new Date(task.startsAt)
+      : task.dueDate ? new Date(task.dueDate) : null;
+    if (!otherStart) return false;
+    const otherEnd = task.endsAt
+      ? new Date(task.endsAt)
+      : task.dueDate ? new Date(task.dueDate) : otherStart;
+    return rangeStart <= otherEnd && rangeEnd >= otherStart;
+  });
+}
+
 export default function AddTaskScreen({ navigation, route }) {
   const {
     user,
     addTask,
     shareDemoTask,
-    updateTask,
+    updateTaskWithSeries,
     addCategory,
     uploadTaskAttachment,
     categories,
@@ -213,6 +264,12 @@ export default function AddTaskScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
   const editTaskId = route?.params?.taskId;
   const isEdit = !!editTaskId;
+  // Când venim din ecranul Buget cu „+ Venit” / „+ Cheltuială”, pornim taskul
+  // cu un subtask de buget gata de completat.
+  const budgetKindParam = !isEdit
+    && (route?.params?.budgetKind === 'income' || route?.params?.budgetKind === 'expense')
+    ? route.params.budgetKind
+    : null;
   const [taskScope, setTaskScope] = useState(
     'personal'
   );
@@ -229,10 +286,15 @@ export default function AddTaskScreen({ navigation, route }) {
     : null;
   const [draftTaskId] = useState(() => generateId());
 
-  const [title, setTitle] = useState(existingTask?.title || "");
+  const [title, setTitle] = useState(
+    existingTask?.title
+    || (budgetKindParam === 'income' ? 'Venit' : budgetKindParam === 'expense' ? 'Cheltuială' : "")
+  );
   const [description, setDescription] = useState(existingTask?.description || "");
   const [priority, setPriority] = useState(existingTask?.priority || "medium");
-  const [categoryId, setCategoryId] = useState(existingTask?.categoryId || null);
+  const [categoryId, setCategoryId] = useState(
+    existingTask?.categoryId || route?.params?.categoryId || null,
+  );
   const selectedCategoryName = normalizeCategory(
     categoryOptions.find((item) => item.id === categoryId)?.name,
   );
@@ -251,9 +313,6 @@ export default function AddTaskScreen({ navigation, route }) {
   const [schedulePicker, setSchedulePicker] = useState(null);
   const [reminderAt, setReminderAt] = useState(() =>
     getTaskDate(existingTask?.reminderAt)
-  );
-  const [dailyReminderEnabled, setDailyReminderEnabled] = useState(() =>
-    existingTask ? existingTask.dailyReminderEnabled !== false : true
   );
   const [dailyReminderTime, setDailyReminderTime] = useState(() =>
     existingTask?.dailyReminderTime
@@ -289,6 +348,15 @@ export default function AddTaskScreen({ navigation, route }) {
           },
         };
       }
+      if (budgetKindParam && current.length === 0) {
+        current.push({
+          id: generateId(),
+          title: budgetKindParam === 'income' ? 'Venituri' : 'Cheltuieli',
+          kind: budgetKindParam,
+          completed: false,
+          domainDetails: { budgetKind: budgetKindParam },
+        });
+      }
       return current;
     }
   );
@@ -306,6 +374,13 @@ export default function AddTaskScreen({ navigation, route }) {
   const [editingSubTaskShoppingItems, setEditingSubTaskShoppingItems] = useState([]);
   const [editingStudyBooks, setEditingStudyBooks] = useState([]);
   const [editingTravelHotels, setEditingTravelHotels] = useState([]);
+  const [hotelSearchQuery, setHotelSearchQuery] = useState('');
+  const [hotelSearchResults, setHotelSearchResults] = useState([]);
+  const [hotelSearching, setHotelSearching] = useState(false);
+  const [hotelSearchError, setHotelSearchError] = useState('');
+  // Sugestia de hotel apăsată, în așteptarea confirmării (Da / Nu) înainte de
+  // a completa automat câmpurile cazării.
+  const [pendingHotel, setPendingHotel] = useState(null);
   const [editingGifts, setEditingGifts] = useState([]);
   const [editingSubTaskRepeatsWithTask, setEditingSubTaskRepeatsWithTask] = useState(true);
   const [editingSubTaskKind, setEditingSubTaskKind] = useState('standard');
@@ -329,8 +404,33 @@ export default function AddTaskScreen({ navigation, route }) {
   const targetDepartmentIds = existingTask?.targetDepartmentIds || [];
   const [notificationMethods, setNotificationMethods] = useState(() => {
     const stored = existingTask?.domainDetails?.notificationMethods;
-    return Array.isArray(stored) && stored.length ? stored : ['device'];
+    return Array.isArray(stored) ? stored : ['device'];
   });
+  const [reminderMode, setReminderMode] = useState(() => {
+    if (existingTask?.reminderOffset) return 'offset';
+    if (existingTask && existingTask.dailyReminderEnabled === false) return 'none';
+    return 'daily';
+  });
+  const [reminderOffsetAmount, setReminderOffsetAmount] = useState(() =>
+    existingTask?.reminderOffset?.amount != null
+      ? String(existingTask.reminderOffset.amount)
+      : ''
+  );
+  const [reminderOffsetUnit, setReminderOffsetUnit] = useState(() =>
+    existingTask?.reminderOffset?.unit || 'days'
+  );
+  const [reminderOffsetAnchor, setReminderOffsetAnchor] = useState(() =>
+    existingTask?.reminderOffset?.anchor || 'start'
+  );
+  const [reminderOffsetTime, setReminderOffsetTime] = useState(() =>
+    existingTask?.reminderOffset?.time || '09:00'
+  );
+  const [reminderWindowStart, setReminderWindowStart] = useState(() =>
+    getTaskDate(existingTask?.reminderWindowStart)
+  );
+  const [reminderWindowEnd, setReminderWindowEnd] = useState(() =>
+    getTaskDate(existingTask?.reminderWindowEnd)
+  );
 
   useEffect(() => {
     let active = true;
@@ -390,10 +490,14 @@ export default function AddTaskScreen({ navigation, route }) {
     }
 
     // ── Validare dată început — nu se permite dată din trecut ──────────────────
-    if (startsAt) {
-      const now = new Date();
-      now.setSeconds(0, 0); // ignorăm secundele
-      if (!isEdit && startsAt < now) {
+    // Se aplică atât la creare, cât și la editare. La editare permitem păstrarea
+    // valorii existente (deja salvată), dar nu și setarea unei date noi din trecut.
+    if (startsAt && startsAt < getStartOfToday()) {
+      const originalStart = getTaskDate(existingTask?.startsAt);
+      const isUnchangedExisting = isEdit
+        && originalStart
+        && originalStart.getTime() === startsAt.getTime();
+      if (!isUnchangedExisting) {
         newErrors.schedule = '⛔ Data de început nu poate fi în trecut. Alege data de azi sau din viitor.';
       }
     }
@@ -413,11 +517,16 @@ export default function AddTaskScreen({ navigation, route }) {
         newErrors.recurrence = 'Alege cel puțin o dată din calendar, după prima apariție.';
       }
     }
-    if (reminderAt && notificationMethods.length === 0) {
-      newErrors.reminder = 'Alege cel puțin un mod de notificare.';
-    }
-    if (dailyReminderEnabled && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(dailyReminderTime)) {
+    if (reminderMode === 'daily' && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(dailyReminderTime)) {
       newErrors.reminder = 'Ora reminderului zilnic trebuie să fie în format HH:MM.';
+    }
+    if (reminderMode === 'offset') {
+      const offsetValue = Number(String(reminderOffsetAmount).replace(',', '.'));
+      if (!(offsetValue > 0)) {
+        newErrors.reminder = 'Setează câte zile/luni înainte să primești reminderul.';
+      } else if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(reminderOffsetTime)) {
+        newErrors.reminder = 'Ora reminderului personalizat trebuie să fie în format HH:MM.';
+      }
     }
     if (taskScope === 'recipients' && selectedRecipientIds.length === 0) {
       newErrors.recipients = 'Selectează cel puțin un utilizator.';
@@ -443,6 +552,21 @@ export default function AddTaskScreen({ navigation, route }) {
         }
       }
     }
+    // ── Subtaskurile nu au voie să depășească timpul alocat taskului ───────────
+    if (!newErrors.subTasks && startsAt && endsAt) {
+      const overrunning = subTasks.find((subTask) => {
+        if (typeof subTask === 'string') return false;
+        const subStart = getTaskDate(subTask.startsAt);
+        const subEnd = getTaskDate(subTask.endsAt);
+        if (!subStart || !subEnd) return false;
+        return subStart < startsAt || subEnd > endsAt;
+      });
+      if (overrunning) {
+        newErrors.subTasks = `Subtaskul „${overrunning.title}” depășește timpul alocat taskului `
+          + `(${formatDateDisplay(startsAt)} ${formatTimeDisplay(startsAt)} – ${formatDateDisplay(endsAt)} ${formatTimeDisplay(endsAt)}).`
+          + ' Scurtează subtaskul sau extinde intervalul taskului.';
+      }
+    }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -452,38 +576,38 @@ export default function AddTaskScreen({ navigation, route }) {
     setSaveError("");
 
     // Data din trecut blocata — deja verificata in validate(), dar verificam si aici ca siguranta
-    if (!isEdit && startsAt && startsAt < new Date()) {
-      setSaveError('⛔ Data de început nu poate fi în trecut. Alege data de azi sau din viitor.');
-      return;
+    if (startsAt && startsAt < getStartOfToday()) {
+      const originalStart = getTaskDate(existingTask?.startsAt);
+      const isUnchangedExisting = isEdit
+        && originalStart
+        && originalStart.getTime() === startsAt.getTime();
+      if (!isUnchangedExisting) {
+        setSaveError('⛔ Data de început nu poate fi în trecut. Alege data de azi sau din viitor.');
+        return;
+      }
     }
 
-    // Verificare suprapunere cu alte task-uri (si dueDate, nu doar startsAt/endsAt)
+    // Verificare suprapunere cu alte task-uri (si dueDate, nu doar startsAt/endsAt).
+    // Se iau in calcul toate taskurile care se suprapun, indiferent de categorie.
     const _taskStart = startsAt || dueDate;
     if (_taskStart) {
       const _taskEnd = endsAt || dueDate;
-      const overlap = tasks.find((task) => {
-        if (task.id === existingTask?.id) return false;
-        const oStart = task.startsAt ? new Date(task.startsAt)
-          : task.dueDate ? new Date(task.dueDate) : null;
-        if (!oStart) return false;
-        const oEnd = task.endsAt ? new Date(task.endsAt)
-          : task.dueDate ? new Date(task.dueDate) : oStart;
-        const tStart = new Date(_taskStart);
-        const tEnd = _taskEnd ? new Date(_taskEnd) : tStart;
-        return tStart <= oEnd && tEnd >= oStart;
-      });
-      if (overlap) {
-        const overlapMsg = `Intervalul se suprapune cu taskul "${overlap.title}". Doresti sa salvezi oricum?`;
+      const overlappingTasks = findOverlappingTasks(tasks, _taskStart, _taskEnd, existingTask?.id);
+      if (overlappingTasks.length) {
+        const names = overlappingTasks.map((task) => `„${task.title}”`).join(', ');
+        const overlapMsg = overlappingTasks.length === 1
+          ? `Intervalul se suprapune cu taskul ${names}. Continuați?`
+          : `Intervalul se suprapune cu taskurile ${names}. Continuați?`;
         if (Platform.OS === 'web') {
-          if (!window.confirm('\u26a0\ufe0f ' + overlapMsg)) return;
+          if (!window.confirm('\u26a0\ufe0f Suprapunere detectată\n\n' + overlapMsg)) return;
         } else {
           const confirmed = await new Promise((resolve) => {
             Alert.alert(
-              '\u26a0\ufe0f Suprapunere detectata',
+              '\u26a0\ufe0f Suprapunere detectată',
               overlapMsg,
               [
-                { text: 'Anuleaza', style: 'cancel', onPress: () => resolve(false) },
-                { text: 'Salveaza oricum', style: 'default', onPress: () => resolve(true) },
+                { text: 'Nu', style: 'cancel', onPress: () => resolve(false) },
+                { text: 'Da', style: 'default', onPress: () => resolve(true) },
               ]
             );
           });
@@ -520,11 +644,27 @@ export default function AddTaskScreen({ navigation, route }) {
       dueDate: dueDate ? dueDate.toISOString() : null,
       startsAt: startsAt ? startsAt.toISOString() : null,
       endsAt: endsAt ? endsAt.toISOString() : null,
-      hasReminder: Boolean(reminderAt),
+      hasReminder: Boolean(reminderAt)
+        || (reminderMode === 'offset' && Number(String(reminderOffsetAmount).replace(',', '.')) > 0),
       reminderAt: reminderAt ? reminderAt.toISOString() : null,
       reminderRecurrence: 'none',
-      dailyReminderEnabled,
+      dailyReminderEnabled: reminderMode === 'daily',
       dailyReminderTime,
+      reminderOffset: reminderMode === 'offset'
+        && Number(String(reminderOffsetAmount).replace(',', '.')) > 0
+        ? {
+          amount: Number(String(reminderOffsetAmount).replace(',', '.')),
+          unit: reminderOffsetUnit,
+          anchor: reminderOffsetAnchor,
+          time: reminderOffsetTime,
+        }
+        : null,
+      reminderWindowStart: reminderMode === 'daily' && reminderWindowStart
+        ? reminderWindowStart.toISOString()
+        : null,
+      reminderWindowEnd: reminderMode === 'daily' && reminderWindowEnd
+        ? reminderWindowEnd.toISOString()
+        : null,
       taskRecurrence,
       taskRecurrenceInterval: 1,
       taskRecurrenceDates: taskRecurrence === 'selected_dates' ? taskRecurrenceDates : [],
@@ -567,7 +707,7 @@ export default function AddTaskScreen({ navigation, route }) {
           await shareDemoTask(taskData, selectedRecipientIds);
         }
       } else if (isEdit) {
-        await updateTask(taskData);
+        await updateTaskWithSeries(taskData);
       } else {
         await addTask(taskData);
       }
@@ -613,6 +753,15 @@ export default function AddTaskScreen({ navigation, route }) {
     if (schedulePicker.field === 'reminderAt') {
       if (Platform.OS === 'android') setSchedulePicker(null);
       if (selectedDate) setReminderAt(selectedDate);
+      setSaveError('');
+      return;
+    }
+    if (schedulePicker.field === 'reminderWindowStart' || schedulePicker.field === 'reminderWindowEnd') {
+      if (Platform.OS === 'android') setSchedulePicker(null);
+      if (selectedDate) {
+        if (schedulePicker.field === 'reminderWindowStart') setReminderWindowStart(selectedDate);
+        else setReminderWindowEnd(selectedDate);
+      }
       setSaveError('');
       return;
     }
@@ -754,11 +903,13 @@ export default function AddTaskScreen({ navigation, route }) {
     })));
     setEditingTravelHotels((item.domainDetails?.hotels || []).map((hotel) => ({
       name: hotel.name || '',
+      location: hotel.location || '',
       address: hotel.address || '',
       pricePerNight: hotel.pricePerNight == null ? '' : String(hotel.pricePerNight),
       nights: hotel.nights == null ? '' : String(hotel.nights),
       rating: hotel.rating == null ? '' : String(hotel.rating),
     })));
+    setPendingHotel(null);
     setEditingGifts((item.domainDetails?.gifts || []).map((gift) => ({
       name: gift.name || '',
       store: gift.store || '',
@@ -1012,6 +1163,26 @@ export default function AddTaskScreen({ navigation, route }) {
         return;
       }
     }
+    if (editingSubTaskKind === 'course') {
+      const courseMinutes = (editingSubTaskDomainDetails?.courses || []).reduce((total, course) => {
+        const days = Number(String(course.days || '').trim()) || 0;
+        const hours = Number(String(course.hours || '').trim()) || 0;
+        return total + days * 24 * 60 + hours * 60;
+      }, 0);
+      if (courseMinutes > 0) {
+        if (!startDate || !endDate) {
+          setSaveError('Setează intervalul subtaskului pentru a verifica dacă durata cursurilor încape în timpul alocat.');
+          return;
+        }
+        const availableMinutes = (endDate.getTime() - startDate.getTime()) / 60000;
+        if (courseMinutes > availableMinutes) {
+          setSaveError(
+            `Durata cursurilor (${Math.round(courseMinutes)} min) depășește intervalul subtaskului (${Math.round(availableMinutes)} min). Extinde intervalul sau scurtează durata cursurilor.`
+          );
+          return;
+        }
+      }
+    }
     let subTaskDomainDetails = getVisibleSubTaskDomainDetails(
       selectedCategoryName,
       editingSubTaskDomainDetails,
@@ -1035,6 +1206,7 @@ export default function AddTaskScreen({ navigation, route }) {
             : null;
           return {
             name: hotel.name.trim(),
+            location: (hotel.location || '').trim(),
             address: hotel.address.trim(),
             pricePerNight,
             nights,
@@ -1527,6 +1699,7 @@ export default function AddTaskScreen({ navigation, route }) {
                   <input
                     type="datetime-local"
                     value={toLocalDateTimeValue(value)}
+                    min={isStart ? toLocalDateTimeValue(getStartOfToday()) : undefined}
                     onChange={(event) => {
                       const nextValue = event.target.value ? getTaskDate(event.target.value) : null;
                       setValue(nextValue);
@@ -1607,25 +1780,22 @@ export default function AddTaskScreen({ navigation, route }) {
             <Text style={styles.reminderOptionLabel}>Modalitate notificare</Text>
             <View style={styles.reminderTimeRow}>
               {[
-                { key: 'device', label: '🔔 Telefon/Tabletă', desc: 'Notificare push pe dispozitiv' },
-                { key: 'email', label: '📧 Email', desc: 'Trimite email la adresa contului' },
-                { key: 'sms', label: '📱 SMS', desc: 'Mesaj text pe numărul tău' },
+                { key: 'device', label: '🔔 Telefon/Tabletă' },
+                { key: 'email', label: '📧 Email' },
+                { key: 'sms', label: '📱 SMS' },
               ].map((opt) => {
-                const isActive = (notificationMethods || ['device']).includes(opt.key);
+                const isActive = (notificationMethods || []).includes(opt.key);
                 return (
                   <TouchableOpacity
                     key={opt.key}
                     style={[styles.reminderTimeChip, isActive && styles.reminderTimeChipActive]}
                     onPress={() => {
-                      const current = notificationMethods || ['device'];
+                      const current = notificationMethods || [];
                       const updated = current.includes(opt.key)
                         ? current.filter((m) => m !== opt.key)
                         : [...current, opt.key];
-                      // Cel puțin o metodă trebuie selectată
-                      if (updated.length > 0) {
-                        setNotificationMethods(updated);
-                        setSaveError('');
-                      }
+                      setNotificationMethods(updated);
+                      setSaveError('');
                     }}
                     accessibilityRole="checkbox"
                     accessibilityState={{ checked: isActive }}
@@ -1639,62 +1809,273 @@ export default function AddTaskScreen({ navigation, route }) {
               })}
             </View>
             <Text style={styles.helperText}>
-              Poți selecta mai multe modalități. Email și SMS necesită date de contact configurate în profil.
+              {notificationMethods.length === 0
+                ? 'Nicio modalitate selectată — nu vei primi nicio notificare pentru acest task.'
+                : 'Poți selecta mai multe modalități (apasă din nou ca să deselectezi). Email și SMS necesită date de contact configurate în profil.'}
             </Text>
-            <View style={styles.reminderTimeRow}>
-              <TouchableOpacity
-                style={[styles.reminderTimeChip, dailyReminderEnabled && styles.reminderTimeChipActive]}
-                onPress={() => setDailyReminderEnabled((current) => !current)}
-                accessibilityRole="switch"
-                accessibilityState={{ checked: dailyReminderEnabled }}
-                accessibilityLabel="Reminder zilnic automat"
-              >
-                <Text style={[styles.reminderTimeText, dailyReminderEnabled && styles.reminderTimeTextActive]}>
-                  🔁 Reminder zilnic {dailyReminderEnabled ? 'activ' : 'oprit'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-            {dailyReminderEnabled ? (
+
+            {notificationMethods.length > 0 ? (
               <>
-                <Text style={styles.reminderOptionLabel}>Ora la care vrei să fii notificat zilnic</Text>
-                {Platform.OS === 'web' ? (
-                  <input
-                    type="time"
-                    value={dailyReminderTime}
-                    onChange={(event) => {
-                      setDailyReminderTime(event.target.value || '18:00');
-                      setSaveError('');
-                    }}
-                    aria-label="Ora reminderului zilnic"
-                    style={{
-                      width: '100%',
-                      border: '1px solid #D0D8F0',
-                      borderRadius: 12,
-                      padding: '12px',
-                      fontSize: 15,
-                      color: '#2C3E6B',
-                      backgroundColor: '#fff',
-                    }}
-                  />
-                ) : (
-                  <TextInput
-                    style={styles.input}
-                    value={dailyReminderTime}
-                    onChangeText={(value) => setDailyReminderTime(value)}
-                    placeholder="HH:MM"
-                    keyboardType="numbers-and-punctuation"
-                    maxLength={5}
-                    accessibilityLabel="Ora reminderului zilnic"
-                  />
-                )}
-                <Text style={styles.helperText}>
-                  {startsAt || dueDate
-                    ? `Se repetă zilnic ${startsAt ? `din ${formatDateDisplay(startsAt)}` : 'de azi'} ${dueDate ? `până la ${formatDateDisplay(dueDate)}` : 'timp de 30 de zile'}, la ora ${dailyReminderTime}. Taskurile cu doar termen-limită se leagă automat de acest reminder.`
-                    : 'Adaugă o dată de început sau un termen pentru a activa reminderul zilnic.'}
-                </Text>
+                <Text style={[styles.reminderOptionLabel, { marginTop: 10 }]}>Tip reminder</Text>
+                <View style={styles.reminderTimeRow}>
+                  {[
+                    { key: 'none', label: '🔕 Fără reminder' },
+                    { key: 'daily', label: '🔁 Zilnic' },
+                    { key: 'offset', label: '⏳ Personalizat' },
+                  ].map((opt) => (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[styles.reminderTimeChip, reminderMode === opt.key && styles.reminderTimeChipActive]}
+                      onPress={() => {
+                        setReminderMode(opt.key);
+                        setSaveError('');
+                      }}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: reminderMode === opt.key }}
+                      accessibilityLabel={opt.label}
+                    >
+                      <Text style={[styles.reminderTimeText, reminderMode === opt.key && styles.reminderTimeTextActive]}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                {reminderMode === 'daily' ? (
+                  <>
+                    <Text style={styles.reminderOptionLabel}>Ora la care vrei să fii notificat zilnic</Text>
+                    {Platform.OS === 'web' ? (
+                      <input
+                        type="time"
+                        value={dailyReminderTime}
+                        onChange={(event) => {
+                          setDailyReminderTime(event.target.value || '18:00');
+                          setSaveError('');
+                        }}
+                        aria-label="Ora reminderului zilnic"
+                        style={{
+                          width: '100%',
+                          border: '1px solid #D0D8F0',
+                          borderRadius: 12,
+                          padding: '12px',
+                          fontSize: 15,
+                          color: '#2C3E6B',
+                          backgroundColor: '#fff',
+                        }}
+                      />
+                    ) : (
+                      <TextInput
+                        style={styles.input}
+                        value={dailyReminderTime}
+                        onChangeText={(value) => setDailyReminderTime(value)}
+                        placeholder="HH:MM"
+                        keyboardType="numbers-and-punctuation"
+                        maxLength={5}
+                        accessibilityLabel="Ora reminderului zilnic"
+                      />
+                    )}
+                    <Text style={styles.helperText}>
+                      {startsAt || dueDate
+                        ? `Reminder activ ${startsAt ? `de la ${formatDateDisplay(startsAt)}` : 'de azi'} ${dueDate ? `până la ${formatDateDisplay(dueDate)}` : 'timp de 30 de zile'}, în fiecare zi la ora ${dailyReminderTime}${taskRecurrence !== 'none' ? ', la fiecare apariție a seriei' : ''}.`
+                        : 'Taskul nu are date setate. Alege mai jos perioada personalizată a reminderului.'}
+                    </Text>
+                    {(!startsAt && !dueDate) ? (
+                      <>
+                        <Text style={styles.reminderOptionLabel}>Perioadă reminder (de la / până la)</Text>
+                        {Platform.OS === 'web' ? (
+                          <View style={styles.dateTimeControls}>
+                            <input
+                              type="date"
+                              value={getLocalDateValue(reminderWindowStart)}
+                              onChange={(event) => {
+                                setReminderWindowStart(event.target.value ? getTaskDate(event.target.value) : null);
+                                setSaveError('');
+                              }}
+                              aria-label="Început perioadă reminder"
+                              style={{ flex: 1, border: '1px solid #D0D8F0', borderRadius: 12, padding: '10px', fontSize: 15, color: '#2C3E6B', backgroundColor: '#fff' }}
+                            />
+                            <input
+                              type="date"
+                              value={getLocalDateValue(reminderWindowEnd)}
+                              onChange={(event) => {
+                                setReminderWindowEnd(event.target.value ? getTaskDate(event.target.value) : null);
+                                setSaveError('');
+                              }}
+                              aria-label="Sfârșit perioadă reminder"
+                              style={{ flex: 1, border: '1px solid #D0D8F0', borderRadius: 12, padding: '10px', fontSize: 15, color: '#2C3E6B', backgroundColor: '#fff' }}
+                            />
+                          </View>
+                        ) : (
+                          <View style={styles.dateTimeControls}>
+                            <TouchableOpacity
+                              style={styles.dateBtn}
+                              onPress={() => setSchedulePicker({ field: 'reminderWindowStart', mode: 'date' })}
+                            >
+                              <Text style={styles.dateBtnText}>
+                                {reminderWindowStart ? `De la ${formatDateDisplay(reminderWindowStart)}` : 'De la'}
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.dateBtn}
+                              onPress={() => setSchedulePicker({ field: 'reminderWindowEnd', mode: 'date' })}
+                            >
+                              <Text style={styles.dateBtnText}>
+                                {reminderWindowEnd ? `Până la ${formatDateDisplay(reminderWindowEnd)}` : 'Până la'}
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+                        {(reminderWindowStart || reminderWindowEnd) ? (
+                          <TouchableOpacity
+                            style={styles.dateClearBtn}
+                            onPress={() => {
+                              setReminderWindowStart(null);
+                              setReminderWindowEnd(null);
+                            }}
+                          >
+                            <Text style={styles.dateClearText}>✕ Șterge perioada</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </>
+                ) : null}
+
+                {reminderMode === 'offset' ? (
+                  <>
+                    <Text style={styles.reminderOptionLabel}>Cu cât timp înainte</Text>
+                    <View style={styles.reminderTimeRow}>
+                      <TextInput
+                        style={[styles.input, { width: 100, marginRight: 8 }]}
+                        value={reminderOffsetAmount}
+                        onChangeText={(value) => {
+                          setReminderOffsetAmount(value);
+                          setSaveError('');
+                        }}
+                        placeholder="7"
+                        keyboardType="number-pad"
+                        maxLength={3}
+                        accessibilityLabel="Numărul de zile/luni/ani înainte"
+                      />
+                      {[
+                        { key: 'days', label: 'Zile' },
+                        { key: 'weeks', label: 'Săptămâni' },
+                        { key: 'months', label: 'Luni' },
+                        { key: 'years', label: 'Ani' },
+                      ].map((opt) => (
+                        <TouchableOpacity
+                          key={opt.key}
+                          style={[styles.reminderTimeChip, reminderOffsetUnit === opt.key && styles.reminderTimeChipActive]}
+                          onPress={() => {
+                            setReminderOffsetUnit(opt.key);
+                            setSaveError('');
+                          }}
+                          accessibilityRole="radio"
+                          accessibilityState={{ checked: reminderOffsetUnit === opt.key }}
+                        >
+                          <Text style={[styles.reminderTimeText, reminderOffsetUnit === opt.key && styles.reminderTimeTextActive]}>
+                            {opt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <Text style={styles.reminderOptionLabel}>Față de</Text>
+                    <View style={styles.reminderTimeRow}>
+                      {[
+                        { key: 'start', label: 'Începutul taskului' },
+                        { key: 'end', label: 'Termenul taskului' },
+                      ].map((opt) => (
+                        <TouchableOpacity
+                          key={opt.key}
+                          style={[styles.reminderTimeChip, reminderOffsetAnchor === opt.key && styles.reminderTimeChipActive]}
+                          onPress={() => {
+                            setReminderOffsetAnchor(opt.key);
+                            setSaveError('');
+                          }}
+                          accessibilityRole="radio"
+                          accessibilityState={{ checked: reminderOffsetAnchor === opt.key }}
+                        >
+                          <Text style={[styles.reminderTimeText, reminderOffsetAnchor === opt.key && styles.reminderTimeTextActive]}>
+                            {opt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <Text style={styles.reminderOptionLabel}>Ora notificării</Text>
+                    {Platform.OS === 'web' ? (
+                      <input
+                        type="time"
+                        value={reminderOffsetTime}
+                        onChange={(event) => {
+                          setReminderOffsetTime(event.target.value || '09:00');
+                          setSaveError('');
+                        }}
+                        aria-label="Ora reminderului personalizat"
+                        style={{
+                          width: '100%',
+                          border: '1px solid #D0D8F0',
+                          borderRadius: 12,
+                          padding: '12px',
+                          fontSize: 15,
+                          color: '#2C3E6B',
+                          backgroundColor: '#fff',
+                        }}
+                      />
+                    ) : (
+                      <TextInput
+                        style={styles.input}
+                        value={reminderOffsetTime}
+                        onChangeText={(value) => setReminderOffsetTime(value)}
+                        placeholder="HH:MM"
+                        keyboardType="numbers-and-punctuation"
+                        maxLength={5}
+                        accessibilityLabel="Ora reminderului personalizat"
+                      />
+                    )}
+                    <Text style={styles.helperText}>
+                      {(() => {
+                        const amount = Number(String(reminderOffsetAmount).replace(',', '.'));
+                        const unitLabels = { days: 'zile', weeks: 'săptămâni', months: 'luni', years: 'ani' };
+                        const anchorLabel = reminderOffsetAnchor === 'end' ? 'termenul' : 'începutul';
+                        if (!(amount > 0)) {
+                          return 'Exemplu: 7 zile înainte de început → primești reminder cu o săptămână mai devreme.';
+                        }
+                        const base = reminderOffsetAnchor === 'end'
+                          ? (dueDate || endsAt)
+                          : (startsAt || dueDate);
+                        const recurrenceNote = taskRecurrence !== 'none'
+                          ? ', la fiecare apariție a seriei'
+                          : '';
+                        if (!base) {
+                          return `Vei fi notificat cu ${amount} ${unitLabels[reminderOffsetUnit]} înainte de ${anchorLabel}${recurrenceNote}. Adaugă un început sau un termen pentru a vedea data exactă.`;
+                        }
+                        const d = new Date(base);
+                        if (reminderOffsetUnit === 'days') d.setDate(d.getDate() - amount);
+                        else if (reminderOffsetUnit === 'weeks') d.setDate(d.getDate() - 7 * amount);
+                        else if (reminderOffsetUnit === 'months') {
+                          const day = d.getDate();
+                          d.setDate(1);
+                          d.setMonth(d.getMonth() - amount);
+                          const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+                          d.setDate(Math.min(day, last));
+                        } else if (reminderOffsetUnit === 'years') {
+                          const month = d.getMonth();
+                          const day = d.getDate();
+                          d.setDate(1);
+                          d.setFullYear(d.getFullYear() - amount);
+                          d.setMonth(month);
+                          const last = new Date(d.getFullYear(), month + 1, 0).getDate();
+                          d.setDate(Math.min(day, last));
+                        }
+                        return `Reminder automat pe ${d.toLocaleDateString('ro-RO')} la ora ${reminderOffsetTime} — cu ${amount} ${unitLabels[reminderOffsetUnit]} înainte de ${anchorLabel}${recurrenceNote}.`;
+                      })()}
+                    </Text>
+                  </>
+                ) : null}
               </>
             ) : null}
-            <Text style={[styles.reminderOptionLabel, { marginTop: 10 }]}>Data și ora exactă</Text>
+
+            <Text style={[styles.reminderOptionLabel, { marginTop: 10 }]}>Data și ora exactă (opțional)</Text>
             {Platform.OS === 'web' ? (
               <input
                 type="datetime-local"
@@ -1749,6 +2130,146 @@ export default function AddTaskScreen({ navigation, route }) {
         return null;
     }
   };
+
+  const runHotelSearch = useCallback(async (rawQuery) => {
+    const query = String(rawQuery || '').trim();
+    if (query.length < 3) {
+      setHotelSearchError('Scrie cel puțin 3 caractere (oraș sau nume de hotel).');
+      setHotelSearchResults([]);
+      return;
+    }
+    setHotelSearching(true);
+    setHotelSearchError('');
+    try {
+      const results = await searchHotels(query);
+      setHotelSearchResults(results);
+      if (!results.length) {
+        setHotelSearchError('Nu am găsit hoteluri în această locație. Încearcă altă destinație.');
+      }
+    } catch (error) {
+      setHotelSearchResults([]);
+      setHotelSearchError(error.message || 'Căutarea hotelurilor a eșuat.');
+    } finally {
+      setHotelSearching(false);
+    }
+  }, []);
+
+  const handleSearchHotels = () => runHotelSearch(hotelSearchQuery);
+
+  // Numărul de nopți dedus din perioada selectată (început/sfârșit subtask sau perioada taskului).
+  const getTripNights = () => {
+    const start = editingSubTaskStart ? getTaskDate(editingSubTaskStart) : (startsAt || null);
+    const end = editingSubTaskEnd ? getTaskDate(editingSubTaskEnd) : (endsAt || dueDate || null);
+    if (start && end) {
+      const nights = Math.round((end.getTime() - start.getTime()) / 86400000);
+      return nights > 0 ? nights : 1;
+    }
+    return 0;
+  };
+
+  // Destinația + bugetul completate în planificarea călătoriei, folosite pentru căutarea țintită.
+  const travelDestination = String(editingSubTaskDomainDetails.location ?? '').trim();
+  const isTravelCategory = selectedCategoryName === 'concedii' || selectedCategoryName === 'calatorii';
+  const tripNights = getTripNights();
+  const travelBudget = Number(String(editingSubTaskDomainDetails.allocatedBudget ?? '').replace(',', '.')) || 0;
+  const travelBudgetPerNight = travelBudget > 0 && tripNights > 0 ? travelBudget / tripNights : 0;
+
+  // Nopțile deja alocate hotelurilor din circuit (opțional, excluzând un hotel anume în timpul editării).
+  const getAllocatedNights = (excludeIndex = -1) =>
+    editingTravelHotels.reduce(
+      (sum, hotel, index) => (index === excludeIndex ? sum : sum + (Number(hotel.nights) || 0)),
+      0,
+    );
+
+  // Nopțile rămase nealocate din perioada subtask-ului (0 dacă perioada nu e setată).
+  const getRemainingNights = (excludeIndex = -1) =>
+    tripNights > 0 ? Math.max(0, tripNights - getAllocatedNights(excludeIndex)) : 0;
+
+  // Căutare automată a hotelurilor imediat după completarea destinației.
+  useEffect(() => {
+    if (!editingSubTaskId || !isTravelCategory) return undefined;
+    const query = travelDestination;
+    const timer = setTimeout(() => {
+      if (query.length < 3) {
+        setHotelSearchResults([]);
+        setHotelSearchError('');
+        return;
+      }
+      setHotelSearchQuery(query);
+      runHotelSearch(query);
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [travelDestination, isTravelCategory, editingSubTaskId, runHotelSearch]);
+
+  // Adaugă un hotel în circuitul de călătorie, cu datele deja setate (nopți rămase din perioadă, preț estimat din buget).
+  const addTravelHotel = (hotel = {}) => {
+    setEditingTravelHotels((current) => {
+      const allocated = current.reduce((sum, item) => sum + (Number(item.nights) || 0), 0);
+      const nightsLeft = tripNights > 0 ? Math.max(0, tripNights - allocated) : 0;
+      return [
+        ...current,
+        {
+          name: hotel.name || '',
+          location: hotel.location || travelDestination,
+          address: hotel.address || '',
+          pricePerNight: hotel.pricePerNight
+            || (travelBudgetPerNight > 0 ? travelBudgetPerNight.toFixed(2) : ''),
+          nights: hotel.nights || (nightsLeft > 0 ? String(nightsLeft) : ''),
+          rating: hotel.rating || '',
+        },
+      ];
+    });
+  };
+
+  // Locația căutată în caseta de căutare (ex: Mamaia). Când apeși o sugestie, hotelul preia această locație.
+  const applyHotelSuggestion = (result) => {
+    addTravelHotel({
+      name: result.name,
+      address: result.address,
+      location: hotelSearchQuery.trim() || travelDestination,
+    });
+    setHotelSearchResults([]);
+    setHotelSearchError('');
+  };
+
+  // Perioada selectată la subtask (check-in / check-out), folosită la rezervare.
+  const tripStartDate = editingSubTaskStart ? getTaskDate(editingSubTaskStart) : (startsAt || null);
+  const tripEndDate = editingSubTaskEnd ? getTaskDate(editingSubTaskEnd) : (endsAt || dueDate || null);
+
+  const openExternalUrl = (url) => {
+    if (!url) return;
+    if (Platform.OS === 'web') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    Linking.openURL(url).catch(() => {
+      Alert.alert('Nu am putut deschide linkul', 'Verifică dacă ai un browser instalat.');
+    });
+  };
+
+  // Apăsarea unei sugestii NU completează automat câmpurile: deschide site-ul de
+  // rezervare (Booking/Trivago) cu hotelul și perioada selectată, apoi extinde
+  // cardul cu confirmarea Da / Nu.
+  const handleHotelSuggestionPress = (result) => {
+    const [booking] = buildHotelBookingLinks(result, tripStartDate, tripEndDate);
+    openExternalUrl(booking?.url);
+    setPendingHotel(result);
+  };
+
+  const confirmHotelSuggestion = () => {
+    if (!pendingHotel) return;
+    applyHotelSuggestion(pendingHotel);
+    setPendingHotel(null);
+  };
+
+  const dismissHotelSuggestion = () => {
+    setPendingHotel(null);
+  };
+
+  // Locațiile distincte din circuit (în ordinea adăugării), afișate ca traseu.
+  const travelLocations = [
+    ...new Set(editingTravelHotels.map((hotel) => String(hotel.location || '').trim()).filter(Boolean)),
+  ];
 
   return (
     <KeyboardAvoidingView
@@ -1876,6 +2397,10 @@ export default function AddTaskScreen({ navigation, route }) {
                   ? startsAt
                   : schedulePicker.field === 'reminderAt'
                   ? reminderAt
+                  : schedulePicker.field === 'reminderWindowStart'
+                  ? reminderWindowStart
+                  : schedulePicker.field === 'reminderWindowEnd'
+                  ? reminderWindowEnd
                   : schedulePicker.field === 'recurrenceDate'
                   ? new Date()
                   : schedulePicker.field === 'subTaskRecurrenceDate'
@@ -1888,6 +2413,29 @@ export default function AddTaskScreen({ navigation, route }) {
               }
               mode={schedulePicker.field === 'reminderAt' ? 'datetime' : schedulePicker.mode}
               display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+              minimumDate={(() => {
+                // Data de început nu poate fi în trecut; subtaskurile nu pot începe
+                // înainte de începutul taskului, iar sfârșitul nu poate precede începutul.
+                switch (schedulePicker.field) {
+                  case 'startsAt':
+                    return getStartOfToday();
+                  case 'endsAt':
+                  case 'subTaskStart':
+                    return startsAt || getStartOfToday();
+                  case 'subTaskEnd':
+                    return getTaskDate(editingSubTaskStart) || startsAt || getStartOfToday();
+                  default:
+                    return undefined;
+                }
+              })()}
+              maximumDate={
+                // Subtaskul (și finalul taskului) nu pot depăși sfârșitul taskului principal.
+                (schedulePicker.field === 'subTaskStart' || schedulePicker.field === 'subTaskEnd')
+                  ? (endsAt || undefined)
+                  : schedulePicker.field === 'startsAt'
+                  ? (endsAt || undefined)
+                  : undefined
+              }
               onChange={onSchedulePickerChange}
             />
             {Platform.OS === 'ios' && (
@@ -2037,9 +2585,106 @@ export default function AddTaskScreen({ navigation, route }) {
                   {selectedCategoryName === 'concedii' || selectedCategoryName === 'calatorii' ? (
                     <>
                       {renderSubTaskDomainTextField('location', 'Destinație / adresă', 'Locație')}
-                      <Text style={styles.label}>Hoteluri / cazări în această călătorie</Text>
+                      <Text style={styles.label}>Circuit: hoteluri / cazări în această călătorie</Text>
+                      <View style={styles.shoppingItemRow}>
+                        <TextInput
+                          style={[styles.input, styles.shoppingItemInput]}
+                          value={hotelSearchQuery}
+                          onChangeText={setHotelSearchQuery}
+                          placeholder="Caută cazare în orice locație (ex: Mamaia)"
+                          returnKeyType="search"
+                          onSubmitEditing={handleSearchHotels}
+                          accessibilityLabel="Caută cazare după oraș sau nume"
+                        />
+                        <TouchableOpacity
+                          style={styles.scopeChip}
+                          onPress={handleSearchHotels}
+                          disabled={hotelSearching}
+                          accessibilityRole="button"
+                        >
+                          <Text style={styles.scopeChipText}>
+                            {hotelSearching ? '...' : '🔍 Caută'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                      <Text style={styles.helperText}>
+                        Poți face un circuit cu mai multe locații: scrie alt oraș aici (ex: Mamaia, Sinaia) și apasă „Caută”, apoi adaugă cazarea — fiecare hotel primește locația lui. Căutarea pornește automat și după ce completezi destinația. Bugetul și perioada sunt opționale — din ele pre-completăm prețul/noapte și nopțile. Sugestii gratuite din OpenStreetMap.
+                      </Text>
+                      {hotelSearchError ? <Text style={styles.errorText}>{hotelSearchError}</Text> : null}
+                      {hotelSearchResults.map((result) => (
+                        <View key={result.id}>
+                          <TouchableOpacity
+                            style={[styles.hotelSuggestion, pendingHotel?.id === result.id && styles.hotelSuggestionActive]}
+                            onPress={() => handleHotelSuggestionPress(result)}
+                            accessibilityRole="button"
+                          >
+                            <Text style={styles.hotelSuggestionName}>{result.name}</Text>
+                            <Text style={styles.hotelSuggestionAddress} numberOfLines={2}>{result.address}</Text>
+                          </TouchableOpacity>
+                          {pendingHotel?.id === result.id ? (
+                            <View style={styles.hotelConfirmCard}>
+                              <Text style={styles.hotelConfirmTitle}>Adaugi această cazare în circuit?</Text>
+                              <Text style={styles.hotelConfirmText}>
+                                {result.name}
+                                {tripStartDate && tripEndDate
+                                  ? ` · ${toIsoDateValue(tripStartDate)} → ${toIsoDateValue(tripEndDate)}`
+                                  : ''}
+                              </Text>
+                              <View style={styles.hotelConfirmLinks}>
+                                {buildHotelBookingLinks(result, tripStartDate, tripEndDate).map((link) => (
+                                  <TouchableOpacity
+                                    key={link.key}
+                                    style={styles.hotelConfirmLink}
+                                    onPress={() => openExternalUrl(link.url)}
+                                    accessibilityRole="button"
+                                  >
+                                    <Text style={styles.hotelConfirmLinkText}>{link.label}</Text>
+                                  </TouchableOpacity>
+                                ))}
+                              </View>
+                              <View style={styles.hotelConfirmActions}>
+                                <TouchableOpacity
+                                  style={[styles.hotelConfirmButton, styles.hotelConfirmAccept]}
+                                  onPress={confirmHotelSuggestion}
+                                  accessibilityRole="button"
+                                >
+                                  <Text style={styles.hotelConfirmAcceptText}>Da, completează</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={[styles.hotelConfirmButton, styles.hotelConfirmDecline]}
+                                  onPress={dismissHotelSuggestion}
+                                  accessibilityRole="button"
+                                >
+                                  <Text style={styles.hotelConfirmDeclineText}>Nu</Text>
+                                </TouchableOpacity>
+                              </View>
+                            </View>
+                          ) : null}
+                        </View>
+                      ))}
                       {editingTravelHotels.map((hotel, index) => (
                         <View key={`travel-hotel-${index}`} style={styles.shoppingItemEditor}>
+                          <View style={styles.subTaskActions}>
+                            <Text style={styles.subTaskMetricLabel}>Cazarea {index + 1}</Text>
+                            <TouchableOpacity
+                              style={styles.dateClearBtn}
+                              onPress={() => setEditingTravelHotels((current) =>
+                                current.filter((_, itemIndex) => itemIndex !== index)
+                              )}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Șterge cazarea ${index + 1}`}
+                            >
+                              <Text style={styles.dateClearText}>✕</Text>
+                            </TouchableOpacity>
+                          </View>
+                          <TextInput
+                            style={styles.input}
+                            value={hotel.location}
+                            onChangeText={(value) => setEditingTravelHotels((current) =>
+                              current.map((item, itemIndex) => itemIndex === index ? { ...item, location: value } : item)
+                            )}
+                            placeholder="Locație (oraș, ex: Mamaia)"
+                          />
                           <TextInput
                             style={styles.input}
                             value={hotel.name}
@@ -2061,9 +2706,16 @@ export default function AddTaskScreen({ navigation, route }) {
                             <TextInput
                               style={[styles.input, styles.shoppingItemInput]}
                               value={hotel.nights}
-                              onChangeText={(value) => /^\d*$/.test(value) && setEditingTravelHotels((current) =>
-                                current.map((item, itemIndex) => itemIndex === index ? { ...item, nights: value } : item)
-                              )}
+                              onChangeText={(value) => {
+                                if (!/^\d*$/.test(value)) return;
+                                const maxNights = getRemainingNights(index);
+                                const capped = tripNights > 0 && value !== '' && Number(value) > maxNights
+                                  ? String(maxNights)
+                                  : value;
+                                setEditingTravelHotels((current) =>
+                                  current.map((item, itemIndex) => itemIndex === index ? { ...item, nights: capped } : item)
+                                );
+                              }}
                               placeholder="Număr nopți"
                               keyboardType="number-pad"
                             />
@@ -2074,7 +2726,7 @@ export default function AddTaskScreen({ navigation, route }) {
                             onChangeText={(value) => setEditingTravelHotels((current) =>
                               current.map((item, itemIndex) => itemIndex === index ? { ...item, address: value } : item)
                             )}
-                            placeholder="Adresă hotel (opțional)"
+                            placeholder="Adresă completă (opțional)"
                           />
                           <View style={styles.ratingRow}>
                             {[1, 2, 3, 4, 5].map((rating) => (
@@ -2097,23 +2749,54 @@ export default function AddTaskScreen({ navigation, route }) {
                       ))}
                       <TouchableOpacity
                         style={styles.scopeChip}
-                        onPress={() => setEditingTravelHotels((current) => [
-                          ...current,
-                          { name: '', address: '', pricePerNight: '', nights: '', rating: '' },
-                        ])}
+                        onPress={() => addTravelHotel()}
                         accessibilityRole="button"
                       >
                         <Text style={styles.scopeChipText}>＋ Adaugă hotel</Text>
                       </TouchableOpacity>
                       {editingTravelHotels.some((hotel) => Number(hotel.pricePerNight) >= 0 && Number(hotel.nights) > 0) ? (
-                        <Text style={styles.helperText}>
-                          Total cazare: {editingTravelHotels.reduce((total, hotel) => {
+                        (() => {
+                          const totalCost = editingTravelHotels.reduce((total, hotel) => {
                             const price = Number(String(hotel.pricePerNight).replace(',', '.'));
                             const nights = Number(hotel.nights);
-                            return Number.isFinite(price) && Number.isFinite(nights)
-                              ? total + price * nights
-                              : total;
-                          }, 0).toFixed(2)} lei
+                            return Number.isFinite(price) && Number.isFinite(nights) ? total + price * nights : total;
+                          }, 0);
+                          const overBudget = travelBudget > 0 && totalCost > travelBudget;
+                          return (
+                            <Text style={[styles.helperText, overBudget && styles.errorText]}>
+                              Total cazare: {totalCost.toFixed(2)} lei
+                              {overBudget ? ` ⚠️ Depășești bugetul cu ${(totalCost - travelBudget).toFixed(2)} lei!` : ''}
+                            </Text>
+                          );
+                        })()
+                      ) : null}
+                      {tripNights > 0 ? (
+                        (() => {
+                          const allocated = getAllocatedNights();
+                          const over = allocated > tripNights;
+                          const remaining = Math.max(0, tripNights - allocated);
+                          return (
+                            <Text style={[styles.helperText, over && styles.errorText]}>
+                              🧭 Circuit: {allocated} / {tripNights} nopți alocate
+                              {over
+                                ? ` ⚠️ Depășești perioada cu ${allocated - tripNights} nopți!`
+                                : remaining > 0 ? ` · rămân ${remaining} nopți` : ' · perioadă completă'}
+                            </Text>
+                          );
+                        })()
+                      ) : null}
+                      {travelLocations.length ? (
+                        <Text style={styles.helperText}>
+                          📍 Locații în circuit: {travelLocations.join('  →  ')}
+                        </Text>
+                      ) : null}
+                      {travelBudget > 0 || tripNights > 0 ? (
+                        <Text style={styles.helperText}>
+                          🎯 {[
+                            travelBudget > 0 ? `Buget alocat: ${travelBudget.toFixed(2)} lei` : null,
+                            tripNights > 0 ? `${tripNights} nopți (perioada selectată)` : null,
+                            travelBudgetPerNight > 0 ? `≈ ${travelBudgetPerNight.toFixed(2)} lei/noapte` : null,
+                          ].filter(Boolean).join(' · ')}
                         </Text>
                       ) : null}
                       {renderSubTaskDomainTextField('activities', 'Activitate în această locație', 'Detalii activitate', {
@@ -2200,6 +2883,19 @@ export default function AddTaskScreen({ navigation, route }) {
                       <Text style={styles.label}>Cărți citite în acest subtask</Text>
                       {editingStudyBooks.map((book, index) => (
                         <View key={`study-book-${index}`} style={styles.shoppingItemEditor}>
+                          <View style={styles.subTaskActions}>
+                            <Text style={styles.subTaskMetricLabel}>Cartea {index + 1}</Text>
+                            <TouchableOpacity
+                              style={styles.dateClearBtn}
+                              onPress={() => setEditingStudyBooks((current) =>
+                                current.filter((_, itemIndex) => itemIndex !== index)
+                              )}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Șterge cartea ${index + 1}`}
+                            >
+                              <Text style={styles.dateClearText}>✕</Text>
+                            </TouchableOpacity>
+                          </View>
                           <TextInput
                             style={styles.input}
                             value={book.title}
@@ -2289,6 +2985,19 @@ export default function AddTaskScreen({ navigation, route }) {
                       <Text style={styles.label}>Cadouri / produse cumpărate</Text>
                       {editingGifts.map((gift, index) => (
                         <View key={`gift-${index}`} style={styles.shoppingItemEditor}>
+                          <View style={styles.subTaskActions}>
+                            <Text style={styles.subTaskMetricLabel}>Cadoul {index + 1}</Text>
+                            <TouchableOpacity
+                              style={styles.dateClearBtn}
+                              onPress={() => setEditingGifts((current) =>
+                                current.filter((_, itemIndex) => itemIndex !== index)
+                              )}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Șterge cadoul ${index + 1}`}
+                            >
+                              <Text style={styles.dateClearText}>✕</Text>
+                            </TouchableOpacity>
+                          </View>
                           <TextInput
                             style={styles.input}
                             value={gift.name}
@@ -2356,6 +3065,13 @@ export default function AddTaskScreen({ navigation, route }) {
                       kind={editingSubTaskKind}
                       domainDetails={editingSubTaskDomainDetails}
                       onChange={(newDetails) => setEditingSubTaskDomainDetails(newDetails)}
+                      availableMinutes={(() => {
+                        const subStart = editingSubTaskStart ? getTaskDate(editingSubTaskStart) : null;
+                        const subEnd = editingSubTaskEnd ? getTaskDate(editingSubTaskEnd) : null;
+                        return subStart && subEnd && subEnd > subStart
+                          ? (subEnd.getTime() - subStart.getTime()) / 60000
+                          : null;
+                      })()}
                     />
                   ) : null}
                   {selectedCategoryName === 'sanatate' && !isEditingMedication ? (
@@ -2720,7 +3436,12 @@ export default function AddTaskScreen({ navigation, route }) {
                     ) : null}
                   </TouchableOpacity>
                   <View style={styles.subTaskActions}>
-                    <TouchableOpacity style={styles.scopeChip} onPress={() => openSubTaskEditor(item)}>
+                    <TouchableOpacity
+                      style={styles.scopeChip}
+                      onPress={() => openSubTaskEditor(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Modifică subtask ${item.title}`}
+                    >
                       <Text style={styles.scopeChipText}>✎ Modifică</Text>
                     </TouchableOpacity>
                     {item.recurrence && item.recurrence !== 'none' ? (
@@ -2826,9 +3547,19 @@ export default function AddTaskScreen({ navigation, route }) {
           </View>
           {attachments.map((attachment) => (
             <View key={attachment.id} style={styles.subTaskItem}>
-              <Text style={styles.subTaskText}>
-                {attachment.type === 'image' ? '🖼️' : '📄'} {attachment.name}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <Text style={[styles.subTaskText, { flex: 1 }]}>
+                  {attachment.type === 'image' ? '🖼️' : '📄'} {attachment.name}
+                </Text>
+                <TouchableOpacity
+                  style={styles.dateClearBtn}
+                  onPress={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Șterge atașamentul ${attachment.name}`}
+                >
+                  <Text style={styles.dateClearText}>✕</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           ))}
         </View>
@@ -2973,6 +3704,50 @@ const styles = StyleSheet.create({
   subTaskMetricField: { flexGrow: 1, flexBasis: "45%", minWidth: 140 },
   subTaskMetricLabel: { color: "#5A6A9A", fontSize: 12, fontWeight: "600", marginBottom: 5 },
   shoppingItemEditor: { gap: 8, marginBottom: 10 },
+  hotelSuggestion: {
+    backgroundColor: "#EEF3FF",
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 6,
+    borderWidth: 1,
+    borderColor: "#D6E0FF",
+  },
+  hotelSuggestionName: { fontSize: 14, fontWeight: "700", color: "#2B3A67" },
+  hotelSuggestionAddress: { fontSize: 12, color: "#5A6A9A", marginTop: 2 },
+  hotelSuggestionActive: { borderColor: "#4A6CF7", backgroundColor: "#E2EAFF" },
+  hotelConfirmCard: {
+    marginTop: 6,
+    marginBottom: 4,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#C9D6FF",
+    backgroundColor: "#FFFFFF",
+    gap: 8,
+  },
+  hotelConfirmTitle: { fontSize: 13, fontWeight: "700", color: "#2B3A67" },
+  hotelConfirmText: { fontSize: 12, color: "#5A6A9A" },
+  hotelConfirmLinks: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  hotelConfirmLink: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "#D0D8F0",
+    backgroundColor: "#F5F7FF",
+  },
+  hotelConfirmLinkText: { fontSize: 12, fontWeight: "600", color: "#3B56C4" },
+  hotelConfirmActions: { flexDirection: "row", gap: 10 },
+  hotelConfirmButton: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  hotelConfirmAccept: { backgroundColor: "#4A6CF7" },
+  hotelConfirmAcceptText: { color: "#FFFFFF", fontWeight: "700", fontSize: 13 },
+  hotelConfirmDecline: { backgroundColor: "#EEF1F8", borderWidth: 1, borderColor: "#D0D8F0" },
+  hotelConfirmDeclineText: { color: "#5A6A9A", fontWeight: "700", fontSize: 13 },
   shoppingItemRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   shoppingItemInput: { flex: 1, minWidth: 100 },
   categoryChip: {

@@ -1,4 +1,4 @@
-import { requireSupabase } from './supabase';
+import { isSupabaseConfigured, requireSupabase } from './supabase';
 import {
   DEFAULT_CATEGORIES,
   getCachedData,
@@ -27,6 +27,8 @@ const toRemoteTask = (userId, task) => ({
   reminder_at: task.reminderAt || null,
   location: task.location || '',
   domain_details: task.domainDetails || {},
+  daily_reminder_enabled: Boolean(task.dailyReminderEnabled),
+  daily_reminder_time: task.dailyReminderTime || null,
   task_recurrence: task.taskRecurrence || 'none',
   task_recurrence_interval: task.taskRecurrenceInterval ?? 1,
   task_recurrence_dates: task.taskRecurrenceDates || [],
@@ -65,6 +67,8 @@ const fromRemoteTask = (task) => ({
   reminderAt: task.reminder_at || null,
   location: task.location || '',
   domainDetails: task.domain_details || {},
+  dailyReminderEnabled: Boolean(task.daily_reminder_enabled),
+  dailyReminderTime: task.daily_reminder_time || null,
   taskRecurrence: task.task_recurrence || 'none',
   taskRecurrenceInterval: task.task_recurrence_interval ?? 1,
   taskRecurrenceDates: task.task_recurrence_dates || [],
@@ -652,6 +656,33 @@ export async function syncUserData(userId, options = {}) {
 
 export async function saveSupportChange(userId, entity, operation, record) {
   await applyChange(requireSupabase(), userId, { entity, operation, record });
+}
+
+// Sincronizarea conturilor demo între dispozitive: întregul workspace este
+// păstrat într-un singur rând per cont demo (tabelul `demo_snapshots`).
+export async function fetchDemoSnapshot(userId) {
+  if (!userId || !isSupabaseConfigured) return null;
+  const { data, error } = await requireSupabase()
+    .from('demo_snapshots')
+    .select('data, updated_at')
+    .eq('demo_user_id', userId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data || !data.data || typeof data.data !== 'object') return null;
+  return { data: data.data, updatedAt: data.updated_at };
+}
+
+export async function saveDemoSnapshot(userId, data) {
+  if (!userId || !isSupabaseConfigured) return null;
+  const updatedAt = new Date().toISOString();
+  const { error } = await requireSupabase()
+    .from('demo_snapshots')
+    .upsert(
+      { demo_user_id: userId, data, updated_at: updatedAt },
+      { onConflict: 'demo_user_id' },
+    );
+  if (error) throw error;
+  return updatedAt;
 }
 
 export async function saveOfflineChange(userId, entity, operation, record) {

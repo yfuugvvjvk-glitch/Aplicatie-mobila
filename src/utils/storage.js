@@ -78,6 +78,75 @@ function hexToBytes(hex) {
   return new Uint8Array(hex.match(/.{2}/g).map((byte) => parseInt(byte, 16)));
 }
 
+// Android (SQLite/AsyncStorage) limitează fiecare rând la ~2 MB (CursorWindow).
+// Valorile mari sunt împărțite în bucăți salvate sub chei separate, iar cheia
+// principală reține doar un marcator cu numărul de bucăți.
+const NATIVE_VALUE_LIMIT = 1500000;
+const CHUNK_MARKER = '__chunked__';
+
+const nativeChunkKey = (key, index) => `${key}__part${index}`;
+
+function parseChunkCount(stored) {
+  if (typeof stored === 'string' && stored.startsWith(`${CHUNK_MARKER}:`)) {
+    const count = Number(stored.slice(CHUNK_MARKER.length + 1));
+    return Number.isFinite(count) && count > 0 ? count : 0;
+  }
+  return 0;
+}
+
+async function writeNativeValue(key, hexValue) {
+  const previousCount = parseChunkCount(await AsyncStorage.getItem(key));
+  if (hexValue.length <= NATIVE_VALUE_LIMIT) {
+    if (previousCount > 0) {
+      await AsyncStorage.multiRemove(
+        Array.from({ length: previousCount }, (_, index) => nativeChunkKey(key, index))
+      );
+    }
+    await AsyncStorage.setItem(key, hexValue);
+    return;
+  }
+
+  const total = Math.ceil(hexValue.length / NATIVE_VALUE_LIMIT);
+  for (let index = 0; index < total; index += 1) {
+    await AsyncStorage.setItem(
+      nativeChunkKey(key, index),
+      hexValue.slice(index * NATIVE_VALUE_LIMIT, (index + 1) * NATIVE_VALUE_LIMIT)
+    );
+  }
+  if (previousCount > total) {
+    await AsyncStorage.multiRemove(
+      Array.from(
+        { length: previousCount - total },
+        (_, offset) => nativeChunkKey(key, total + offset)
+      )
+    );
+  }
+  await AsyncStorage.setItem(key, `${CHUNK_MARKER}:${total}`);
+}
+
+async function readNativeValue(key) {
+  let stored;
+  try {
+    stored = await AsyncStorage.getItem(key);
+  } catch {
+    // Rând salvat anterior peste limita CursorWindow (~2 MB) - nu poate fi citit,
+    // deci îl eliminăm pentru a permite re-salvarea pe bucăți.
+    try {
+      await AsyncStorage.removeItem(key);
+    } catch {
+      // Ignorăm: datele oricum nu pot fi recuperate.
+    }
+    return null;
+  }
+  const total = parseChunkCount(stored);
+  if (total === 0) return stored;
+  const parts = [];
+  for (let index = 0; index < total; index += 1) {
+    parts.push((await AsyncStorage.getItem(nativeChunkKey(key, index))) || '');
+  }
+  return parts.join('');
+}
+
 function openWebKeyDatabase() {
   if (!globalThis.indexedDB) {
     throw new Error('Stocarea securizată nu este disponibilă în acest browser.');
@@ -336,7 +405,7 @@ async function readEncrypted(key) {
     return parsed;
   }
 
-  const stored = await AsyncStorage.getItem(key);
+  const stored = await readNativeValue(key);
   if (stored === null) return null;
   try {
     const encryptionKey = await getEncryptionKey();
@@ -370,7 +439,7 @@ async function writeEncrypted(key, value) {
   }
   const encryptionKey = await getEncryptionKey();
   const sealedData = await aesEncryptAsync(utf8Bytes(JSON.stringify(value)), encryptionKey);
-  await AsyncStorage.setItem(key, bytesToHex(await sealedData.combined()));
+  await writeNativeValue(key, bytesToHex(await sealedData.combined()));
 }
 
 export async function getCachedData(userId) {

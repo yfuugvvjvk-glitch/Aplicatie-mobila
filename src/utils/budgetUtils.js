@@ -2,6 +2,7 @@
  * Utilitare pentru categoria Buget
  * Calculează venituri, cheltuieli și economii din toate task-urile/subtask-urile
  */
+import { extractAllFinancialEntries } from './categoryDefinitions';
 
 export const INCOME_TYPES = [
   { key: 'salary', label: 'Salariu' },
@@ -44,6 +45,10 @@ export function extractBudgetEntries(tasks, categories) {
   budgetTasks.forEach((task) => {
     (task.subTasks || []).forEach((st) => {
       if (typeof st === 'string') return;
+      // Suma intră în buget doar la finalizarea subtaskului respectiv.
+      if (!st.completed) return;
+      // Medicamentele nu intră în buget — doar reminder automat.
+      if (st.kind === 'medication') return;
       const dd = st.domainDetails || {};
       const items = Array.isArray(dd.financialItems) ? dd.financialItems : [];
       const date = st.completedAt || st.startsAt || task.dueDate || task.createdAt;
@@ -111,9 +116,9 @@ export function extractBudgetEntries(tasks, categories) {
       }
     });
 
-    // Task-ul în sine poate fi venit/cheltuială
+    // Task-ul în sine poate fi venit/cheltuială — intră în buget doar la finalizare
     const dd = task.domainDetails || {};
-    if (dd.budgetKind === 'income' && Number(dd.amount) > 0) {
+    if (task.completed && dd.budgetKind === 'income' && Number(dd.amount) > 0) {
       incomes.push({
         id: task.id,
         taskId: task.id,
@@ -125,7 +130,7 @@ export function extractBudgetEntries(tasks, categories) {
         completed: !!task.completed,
       });
     }
-    if (dd.budgetKind === 'expense' && Number(dd.amount) > 0) {
+    if (task.completed && dd.budgetKind === 'expense' && Number(dd.amount) > 0) {
       expenses.push({
         id: task.id,
         taskId: task.id,
@@ -140,6 +145,32 @@ export function extractBudgetEntries(tasks, categories) {
   });
 
   return { incomes, expenses };
+}
+
+function findBudgetCategory(categories) {
+  return categories.find((c) =>
+    c.name?.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes('buget')
+  );
+}
+
+/**
+ * Extrage intrările bugetare din TOATE task-urile:
+ *  1. task-urile din categoria „Buget” (inclusiv sume la nivel de task);
+ *  2. subtask-urile de venit/cheltuială finalizate din orice altă categorie
+ *     (facturi, combustibil, revizii, chirii etc.).
+ * Astfel, sumele introduse în orice subtask finalizat ajung în buget.
+ */
+export function extractAllBudgetEntries(tasks, categories) {
+  const buget = extractBudgetEntries(tasks, categories);
+  const budgetCat = findBudgetCategory(categories);
+  const otherTasks = budgetCat
+    ? tasks.filter((task) => task.categoryId !== budgetCat.id)
+    : tasks;
+  const others = extractAllFinancialEntries(otherTasks, categories);
+  return {
+    incomes: [...buget.incomes, ...others.incomes],
+    expenses: [...buget.expenses, ...others.expenses],
+  };
 }
 
 export function calcBudgetSummary(incomes, expenses) {

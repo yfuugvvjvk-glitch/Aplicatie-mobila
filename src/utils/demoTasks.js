@@ -811,13 +811,13 @@ export function createDemoRecurringHistoryTasks() {
   ];
 }
 
-export function createDemoMessageSeed(tasks, count = 100) {
+export function createDemoMessageSeed(tasks, count = 100, userId = null) {
   const selectableTasks = (tasks || []).filter((task) =>
     task && task.id && task.categoryId
   );
   if (!selectableTasks.length) return [];
 
-  const accountPairs = [
+  const basePairs = [
     ['demo-account-admin', 'demo-account-tester-one'],
     ['demo-account-tester-one', 'demo-account-admin'],
     ['demo-account-admin', 'demo-account-manager'],
@@ -829,6 +829,18 @@ export function createDemoMessageSeed(tasks, count = 100) {
     ['demo-account-student', 'demo-account-accountant'],
     ['demo-account-accountant', 'demo-account-admin'],
   ];
+  // Includem contul curent în conversații, astfel încât utilizatorul să aibă
+  // mesaje atât trimise, cât și primite.
+  const accountPairs = userId
+    ? [
+        [userId, 'demo-account-admin'],
+        ['demo-account-admin', userId],
+        [userId, 'demo-account-tester-one'],
+        ['demo-account-tester-one', userId],
+        [userId, 'demo-account-tester-two'],
+        ...basePairs,
+      ]
+    : basePairs;
   const accountById = new Map(DEMO_TEST_ACCOUNTS.map((account) => [account.id, account]));
   const now = Date.now();
   const messageTexts = [
@@ -1147,9 +1159,11 @@ export function createDemoSeedTasks() {
     return { duration_minutes: duration, tasks_completed: 2 + ((index + subIndex) % 8), rating: 3 + (index % 3) };
   };
 
+  // Volum redus pentru demo, ca salvarea și sincronizarea să fie rapide pe telefon.
+  const tasksPerCategory = 10;
   categorySeeds.forEach((category, categoryIndex) => {
-    for (let index = 0; index < 100; index += 1) {
-      const dayOffset = 30 - Math.floor(index * 4) - (categoryIndex % 3);
+    for (let index = 0; index < tasksPerCategory; index += 1) {
+      const dayOffset = 30 - index * 8 - (categoryIndex % 3);
       const baseDate = new Date(now);
       baseDate.setDate(baseDate.getDate() + dayOffset);
       baseDate.setHours(8 + (index % 9), (index * 7) % 60, 0, 0);
@@ -1171,43 +1185,68 @@ export function createDemoSeedTasks() {
 
       let subTasks;
       if (isBudget) {
-        const itemCount = 1 + (index % 3);
-        subTasks = Array.from({ length: itemCount }, (_, subIndex) => {
-          const subKind = index % 4 === 0 ? 'income' : 'expense';
-          const itemAmount = 30 + ((index * 23 + subIndex * 41) % 900);
-          const typePool = subKind === 'income' ? incomeTypes : expenseTypes;
-          return {
-            id: `${taskId}-sub-${subIndex + 1}`,
-            title: subKind === 'income' ? 'Venit înregistrat' : 'Cheltuială înregistrată',
-            completed: completed || subIndex < (index % 3),
-            completedAt: completed ? endDate.toISOString() : null,
-            startsAt: startDate.toISOString(),
-            endsAt: endDate.toISOString(),
-            recurrence: recurring ? 'weekly' : 'none',
-            recurrenceDates: [],
-            recurrenceIndex: recurring ? index % 4 : 0,
-            recurrenceSeriesId: recurring ? `demo-series-${category.id}-${pairIndex}` : null,
-            kind: subKind,
-            details: `${category.name}: înregistrare ${subKind === 'income' ? 'venit' : 'cheltuială'} demonstrativă.`,
-            metricValues: {},
-            domainDetails: {
-              budgetKind: subKind,
-              amount: itemAmount,
-              incomeType: subKind === 'income' ? typePool[subIndex % typePool.length] : null,
-              expenseType: subKind === 'expense' ? typePool[subIndex % typePool.length] : null,
-              financialItems: [
+        // Fiecare perioadă are un venit principal mai mare decât cheltuielile,
+        // plus venituri suplimentare din când în când, astfel încât bugetul
+        // să fie pe plus, cu venituri distribuite pe perioade diferite.
+        const salary = 4500 + ((index * 53) % 1500); // 4500 .. 6000
+        const extraIncome = 400 + ((index * 29) % 800); // 400 .. 1200
+        const monthExpense = 3000 + ((index * 71) % 1600); // 3000 .. 4600
+        const subTasksSpec = [
+          {
+            kind: 'income',
+            title: 'Venit înregistrat',
+            label: `Salariu ${index + 1}`,
+            amount: salary,
+            type: 'salary',
+          },
+          {
+            kind: 'expense',
+            title: 'Cheltuială înregistrată',
+            label: `Cheltuieli ${index + 1}`,
+            amount: monthExpense,
+            type: expenseTypes[index % expenseTypes.length],
+          },
+          ...(index % 3 === 0
+            ? [
                 {
-                  id: `${taskId}-item-${subIndex + 1}`,
-                  amount: itemAmount,
-                  label: subKind === 'income'
-                    ? `Venit ${index + 1}.${subIndex + 1}`
-                    : `Cheltuială ${index + 1}.${subIndex + 1}`,
-                  type: typePool[subIndex % typePool.length],
+                  kind: 'income',
+                  title: 'Venit suplimentar',
+                  label: `Venit suplimentar ${index + 1}`,
+                  amount: extraIncome,
+                  type: index % 2 === 0 ? 'freelance' : 'other_income',
                 },
-              ],
-            },
-          };
-        });
+              ]
+            : []),
+        ];
+        subTasks = subTasksSpec.map((spec, subIndex) => ({
+          id: `${taskId}-sub-${subIndex + 1}`,
+          title: spec.title,
+          completed,
+          completedAt: completed ? endDate.toISOString() : null,
+          startsAt: startDate.toISOString(),
+          endsAt: endDate.toISOString(),
+          recurrence: recurring ? 'weekly' : 'none',
+          recurrenceDates: [],
+          recurrenceIndex: recurring ? index % 4 : 0,
+          recurrenceSeriesId: recurring ? `demo-series-${category.id}-${pairIndex}` : null,
+          kind: spec.kind,
+          details: `${category.name}: înregistrare ${spec.kind === 'income' ? 'venit' : 'cheltuială'} demonstrativă.`,
+          metricValues: {},
+          domainDetails: {
+            budgetKind: spec.kind,
+            amount: spec.amount,
+            incomeType: spec.kind === 'income' ? spec.type : null,
+            expenseType: spec.kind === 'expense' ? spec.type : null,
+            financialItems: [
+              {
+                id: `${taskId}-item-${subIndex + 1}`,
+                amount: spec.amount,
+                label: spec.label,
+                type: spec.type,
+              },
+            ],
+          },
+        }));
       } else {
         const subCount = 2 + (index % 3);
         subTasks = Array.from({ length: subCount }, (_, subIndex) => {
@@ -1272,7 +1311,7 @@ export function createDemoSeedTasks() {
 
       tasks.push({
         id: taskId,
-        title: `${titleBase}${recurring ? ` · seria ${(index % 5) + 1}` : ''}`,
+        title: titleBase,
         description: `${category.name}: scenariu demonstrativ ${index + 1} (${dayOffset < 0 ? 'trecut' : 'viitor'}), ${recurring ? 'repetitiv' : 'nerepetitiv'}${modified ? ', modificat' : ''}.`,
         priority: priorities[index % priorities.length],
         categoryId: category.id,

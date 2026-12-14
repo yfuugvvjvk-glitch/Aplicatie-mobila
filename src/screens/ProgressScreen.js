@@ -49,21 +49,24 @@ function normalize(value) {
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
-// Elimină sufixele numerice și prefixele de serie din titluri
-// ex: "Antrenament forță · seria 1" → "Antrenament forță"
-// ex: "Rutina dimineții · seria 4" → "Rutina dimineții"
+// Elimină ORICE sufix numeric sau de serie din titluri
 function normalizeTitle(title) {
   return String(title || '')
-    // "· seria 1", "- seria 4", "· exemplul 2"
-    .replace(/\s*[·\-–—]\s*(seria|exemplul|nr\.?|apariția|repetarea|varianta|serie|instanta|instanța)\s*\d*\s*$/i, '')
-    // " seria 1" la final
-    .replace(/\s+(seria|serie|nr\.?)\s+\d+\s*$/i, '')
-    // "(repetarea 3)" sau "(3)"
-    .replace(/\s*\(\s*(repetarea|seria|nr\.?)?\s*\d+\s*\)\s*$/i, '')
-    // număr pur la final precedat de spațiu: "Task 5" → "Task"
+    // Orice separator + cuvânt de serie + număr la final
+    .replace(/[\s·\-–—]+(?:seria|serie|exemplul|nr\.?|apariția|repetarea|varianta|instanța|instanta)\s*\d*\s*$/gi, '')
+    // Spațiu + număr pur la final (ex: "Task 5" → "Task")  
     .replace(/\s+\d+\s*$/, '')
+    // Paranteză cu număr la final
+    .replace(/\s*\(\s*\d+\s*\)\s*$/, '')
     .trim();
 }
+
+// Cheie de „task logic": același task (categorie + titlu normalizat) apare o
+// singură dată, indiferent câte serii/apariții recurente are.
+function logicalTaskKey(task) {
+  return `${task.categoryId || ''}::${normalize(normalizeTitle(task.title))}`;
+}
+
 function formatDate(isoString) {
   if (!isoString) return '—';
   return new Date(isoString).toLocaleDateString('ro-RO', {
@@ -92,41 +95,139 @@ function getSubTaskDate(subTask, task) {
 }
 
 // ─── Linie de progres ─────────────────────────────────────────────────────────
+// Etichete clare + unități pentru fiecare metrică (timp, bani, exerciții, pagini...).
+// `better` spune dacă o creștere/scădere este o îmbunătățire sau un regres.
+const METRIC_META = {
+  duration_minutes: { label: 'Timp (durată)', unit: 'min', better: 'lower' },
+  study_minutes: { label: 'Timp de studiu', unit: 'min', better: 'higher' },
+  seconds_per_round: { label: 'Timp pe rundă', unit: 'sec', better: 'lower' },
+  pause_seconds: { label: 'Pauză', unit: 'sec', better: 'lower' },
+  reps: { label: 'Exerciții (repetări)', unit: 'reps', better: 'higher' },
+  repetitions: { label: 'Exerciții (repetări)', unit: 'reps', better: 'higher' },
+  reps_per_round: { label: 'Repetări pe rundă', unit: 'reps', better: 'higher' },
+  rounds: { label: 'Runde', unit: 'runde', better: 'higher' },
+  pages_read: { label: 'Pagini citite', unit: 'pagini', better: 'higher' },
+  totalPages: { label: 'Pagini totale', unit: 'pagini', better: null },
+  rating: { label: 'Evaluare', unit: 'din 5', better: 'higher' },
+  total_cost: { label: 'Bani (cost total)', unit: 'lei', better: 'lower' },
+  book_purchase_cost: { label: 'Bani (cost cărți)', unit: 'lei', better: 'lower' },
+  course_total_cost: { label: 'Bani (cost cursuri)', unit: 'lei', better: 'lower' },
+  actual_cost: { label: 'Bani (cost real)', unit: 'lei', better: 'lower' },
+  amount: { label: 'Bani (sumă)', unit: 'lei', better: null },
+  actual_amount: { label: 'Bani (sumă reală)', unit: 'lei', better: null },
+  price: { label: 'Preț', unit: 'lei', better: null },
+  plannedTotalCost: { label: 'Cost planificat', unit: 'lei', better: null },
+  items_count: { label: 'Produse', unit: 'produse', better: null },
+  quantity: { label: 'Cantitate', unit: '', better: null },
+  doses_taken: { label: 'Doze administrate', unit: 'doze', better: 'higher' },
+  doses_missed: { label: 'Doze omise', unit: 'doze', better: 'lower' },
+  body_weight_kg: { label: 'Greutate', unit: 'kg', better: null },
+};
+
+function metricMeta(key) {
+  if (METRIC_META[key]) return METRIC_META[key];
+  // Metrici de exerciții: `healthExercise:<id>:<metric>`
+  if (key.startsWith('healthExercise:')) {
+    const metric = key.split(':').pop();
+    const base = METRIC_META[metric] || { label: metric.replace(/_/g, ' '), unit: '', better: null };
+    return { ...base, label: `${base.label} (exercițiu)` };
+  }
+  return { label: key.replace(/_/g, ' '), unit: '', better: null };
+}
+
+function formatMetricValue(meta, value) {
+  if (!Number.isFinite(value)) return '—';
+  const rounded = Math.round(value * 10) / 10;
+  const text = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return meta.unit ? `${text} ${meta.unit}` : text;
+}
+
+function readMetricNumber(metrics, key) {
+  const raw = metrics?.[key];
+  if (raw === undefined || raw === null || raw === '') return null;
+  const val = Number(String(raw).replace(',', '.'));
+  return Number.isFinite(val) ? val : null;
+}
+
 function buildProgressConclusion(occurrences) {
   if (!occurrences || occurrences.length === 0) return 'Nicio apariție în perioada selectată.';
-  if (occurrences.length === 1) {
-    const o = occurrences[0];
-    return `O singură apariție pe ${formatDate(getTaskDate(o))}. ${o.completed ? 'Finalizată ✅' : 'Nefinalizată ⏳'}.`;
-  }
 
   const sorted = [...occurrences].sort((a, b) => new Date(getTaskDate(a)) - new Date(getTaskDate(b)));
-  const completed = sorted.filter((o) => o.completed).length;
   const total = sorted.length;
+
+  if (total === 1) {
+    const o = sorted[0];
+    return `📅 O singură apariție, pe ${formatDate(getTaskDate(o))} — ${o.completed ? 'finalizată ✅' : 'nefinalizată ⏳'}.`;
+  }
+
+  const completed = sorted.filter((o) => o.completed).length;
   const first = sorted[0];
-  const last = sorted[sorted.length - 1];
-  const lines = [
-    `${total} apariții între ${formatDate(getTaskDate(first))} și ${formatDate(getTaskDate(last))}.`,
-    `Finalizate: ${completed}/${total} (${Math.round(completed / total * 100)}%).`,
-  ];
+  const last = sorted[total - 1];
+  const percent = Math.round((completed / total) * 100);
 
-  // Comparație metrici dacă există
+  const lines = [];
+  lines.push(`📅 Perioada: ${formatDate(getTaskDate(first))} → ${formatDate(getTaskDate(last))} (${total} apariții).`);
+  lines.push(
+    `✅ Finalizate: ${completed} din ${total} (${percent}%).`
+    + (completed === total
+      ? ' Toate au fost finalizate.'
+      : completed === 0
+        ? ' Niciuna nu a fost finalizată.'
+        : ` Restul de ${total - completed} au rămas nefinalizate.`),
+  );
+
+  // Comparație metrici (timp, bani, exerciții, pagini...) între prima și ultima apariție
   const metricKeys = new Set();
-  sorted.forEach((o) => {
-    Object.keys(o.metricValues || {}).forEach((k) => metricKeys.add(k));
-  });
+  sorted.forEach((o) => Object.keys(o.metricValues || {}).forEach((k) => metricKeys.add(k)));
 
+  const changes = [];
   metricKeys.forEach((key) => {
-    const values = sorted
-      .map((o) => ({ date: getTaskDate(o), val: Number(o.metricValues?.[key]) }))
-      .filter((x) => !isNaN(x.val) && x.val > 0);
+    const meta = metricMeta(key);
+    const values = sorted.map((o) => readMetricNumber(o.metricValues, key)).filter((val) => val !== null);
     if (values.length < 2) return;
-    const diff = values[values.length - 1].val - values[0].val;
-    if (diff === 0) return;
-    const label = key.replace(/_/g, ' ');
-    lines.push(`${label}: ${diff > 0 ? '+' : ''}${diff.toFixed(1)} față de prima apariție.`);
+
+    const firstVal = values[0];
+    const lastVal = values[values.length - 1];
+    const diff = lastVal - firstVal;
+
+    if (diff === 0) {
+      changes.push(`${meta.label}: constant la ${formatMetricValue(meta, firstVal)}.`);
+      return;
+    }
+    const trend = diff > 0 ? 'mai mult' : 'mai puțin';
+    let verdict = '';
+    if (meta.better === 'higher') verdict = diff > 0 ? ' — îmbunătățire ✅' : ' — regres ⚠️';
+    else if (meta.better === 'lower') verdict = diff < 0 ? ' — îmbunătățire ✅' : ' — regres ⚠️';
+    changes.push(
+      `${meta.label}: ${diff > 0 ? '+' : '−'}${formatMetricValue(meta, Math.abs(diff))} (${trend}) `
+      + `față de prima apariție, de la ${formatMetricValue(meta, firstVal)} la ${formatMetricValue(meta, lastVal)}${verdict}.`,
+    );
   });
 
-  return lines.join(' ');
+  if (changes.length) {
+    lines.push(`📊 Modificări față de prima apariție:\n• ${changes.join('\n• ')}`);
+  } else {
+    lines.push('📊 Nu există metrici (timp, bani, exerciții, pagini) completate în cel puțin două apariții, deci nu se pot compara.');
+  }
+
+  // Detaliu pe fiecare apariție, cu valorile și unitățile specificate
+  const detailLines = sorted
+    .map((o) => {
+      const parts = Object.keys(o.metricValues || {})
+        .map((key) => {
+          const value = readMetricNumber(o.metricValues, key);
+          if (value === null) return null;
+          const meta = metricMeta(key);
+          return `${meta.label}: ${formatMetricValue(meta, value)}`;
+        })
+        .filter(Boolean);
+      const metricsText = parts.length ? ` · ${parts.join(' · ')}` : '';
+      return `• ${formatDate(getTaskDate(o))} — ${o.completed ? 'Finalizat ✅' : 'Nefinalizat ⏳'}${metricsText}`;
+    })
+    .join('\n');
+  lines.push(`📌 Detalii pe apariții:\n${detailLines}`);
+
+  return lines.join('\n');
 }
 
 // ─── Componentă linie progres — grafic orizontal cu urcare/coborâre ──────────
@@ -427,36 +528,38 @@ const budgetStyles = StyleSheet.create({
 });
 
 // ─── Componentă task row ──────────────────────────────────────────────────────
-function TaskRow({ task, allTasks, color, period }) {
+function TaskRow({ task, allTasks, color, period, navigation }) {
   const [expanded, setExpanded] = useState(false);
 
-  // Toate aparițiile acestui task (recurență) în perioada selectată
-  const seriesId = task.recurrenceSeriesId || task.id;
-  const taskOccurrences = allTasks.filter((t) =>
-    (t.recurrenceSeriesId === seriesId || t.id === seriesId || t.id === task.id)
-    && isInPeriod(getTaskDate(t), period)
+  // Toate aparițiile acestui task logic (aceeași categorie + titlu) — fără
+  // duplicate de tip „seria 1/seria 2”. Reunește seriile și task-urile identice.
+  const taskKey = logicalTaskKey(task);
+  const relatedTasks = useMemo(
+    () => allTasks.filter((t) => logicalTaskKey(t) === taskKey),
+    [allTasks, taskKey],
   );
+  const taskOccurrences = relatedTasks.filter((t) => isInPeriod(getTaskDate(t), period));
 
   const hasSubTasks = Array.isArray(task.subTasks) && task.subTasks.length > 0;
 
-  // Grupează subtask-urile după titlu normalizat pentru a urmări recurența
+  // Grupează subtask-urile după titlu normalizat pentru a urmări recurența.
+  // Același subtask apărut în orice apariție a task-ului logic (sau în alte
+  // task-uri identice) este afișat o singură dată, cu graficul și specificația lui.
   const subTaskGroups = useMemo(() => {
     if (!hasSubTasks) return [];
     const groups = new Map();
-    allTasks
-      .filter((t) => t.recurrenceSeriesId === seriesId || t.id === seriesId || t.id === task.id)
-      .forEach((t) => {
-        (t.subTasks || []).forEach((st) => {
-          const item = typeof st === 'string' ? { id: st, title: st, completed: false } : st;
-          const key = normalize(item.title);
-          if (!groups.has(key)) {
-            groups.set(key, { subTask: item, occurrences: [] });
-          }
-          groups.get(key).occurrences.push({ ...item, parentTask: t });
-        });
+    relatedTasks.forEach((t) => {
+      (t.subTasks || []).forEach((st) => {
+        const item = typeof st === 'string' ? { id: st, title: st, completed: false } : st;
+        const key = normalize(item.title);
+        if (!groups.has(key)) {
+          groups.set(key, { subTask: item, occurrences: [] });
+        }
+        groups.get(key).occurrences.push({ ...item, parentTask: t });
       });
+    });
     return [...groups.values()];
-  }, [allTasks, seriesId, task.id, hasSubTasks]);
+  }, [relatedTasks, hasSubTasks]);
 
   return (
     <View style={[styles.taskRow, { borderLeftColor: color }]}>
@@ -467,7 +570,7 @@ function TaskRow({ task, allTasks, color, period }) {
       >
         <Text style={styles.taskExpandIcon}>{expanded ? '▼' : '▶'}</Text>
         <View style={styles.taskInfo}>
-          <Text style={styles.taskTitle} numberOfLines={2}>{task.title}</Text>
+          <Text style={styles.taskTitle} numberOfLines={2}>{normalizeTitle(task.title)}</Text>
           <Text style={styles.taskMeta}>
             {taskOccurrences.length} apariții · {taskOccurrences.filter((t) => t.completed).length} finalizate
           </Text>
@@ -478,7 +581,7 @@ function TaskRow({ task, allTasks, color, period }) {
       {expanded && (
         <View style={styles.taskExpanded}>
           {hasSubTasks ? (
-            // Task cu subtask-uri → arată subtask-urile
+            // Task cu subtask-uri → arată subtask-urile (grupate, fără serii)
             subTaskGroups.map((group) => (
               <SubTaskRow
                 key={normalize(group.subTask.title)}
@@ -487,12 +590,24 @@ function TaskRow({ task, allTasks, color, period }) {
                 occurrences={group.occurrences}
                 color={color}
                 period={period}
+                navigation={navigation}
               />
             ))
           ) : (
             // Task fără subtask-uri → linie progres directă
             taskOccurrences.length > 0
-              ? <ProgressLine occurrences={taskOccurrences} color={color} />
+              ? (
+                <ProgressLine
+                  occurrences={taskOccurrences}
+                  color={color}
+                  onDotPress={(occurrence) => {
+                    const taskId = occurrence.parentTask?.id || occurrence.id || task.id;
+                    if (navigation && taskId) {
+                      navigation.navigate('Home', { screen: 'TaskDetail', params: { taskId } });
+                    }
+                  }}
+                />
+              )
               : <Text style={styles.noDataText}>Nicio apariție în această perioadă.</Text>
           )}
         </View>
@@ -502,7 +617,7 @@ function TaskRow({ task, allTasks, color, period }) {
 }
 
 // ─── Ecranul principal ────────────────────────────────────────────────────────
-export default function ProgressScreen() {
+export default function ProgressScreen({ navigation }) {
   const { tasks, categories, getStats } = useTask();
   const insets = useSafeAreaInsets();
   const stats = getStats();
@@ -546,10 +661,11 @@ export default function ProgressScreen() {
       );
     }
 
-    // Deduplicare — păstrăm un singur reprezentant per serie
+    // Deduplicare — același task logic (categorie + titlu) apare o singură dată,
+    // fără duplicate de tip „seria 1/seria 2”.
     const seen = new Set();
     result = result.filter((t) => {
-      const key = t.recurrenceSeriesId || t.id;
+      const key = logicalTaskKey(t);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -600,6 +716,57 @@ export default function ProgressScreen() {
 
   const selectedCategory = categories.find((c) => c.id === selectedCategoryId);
 
+  // Date pentru graficele de progres (bare pe categorii + finalizări pe zile).
+  const chartData = useMemo(() => {
+    const relevant = (selectedCategoryId
+      ? tasks.filter((t) => t.categoryId === selectedCategoryId)
+      : tasks
+    ).filter((t) => isInPeriod(getTaskDate(t), period));
+
+    const categoryRows = categories
+      .map((cat) => {
+        const items = relevant.filter((t) => t.categoryId === cat.id);
+        const done = items.filter((t) => t.completed).length;
+        return {
+          id: cat.id,
+          name: cat.name,
+          icon: cat.icon,
+          color: cat.color || '#4A6CF7',
+          total: items.length,
+          done,
+          rate: items.length ? Math.round((done / items.length) * 100) : 0,
+        };
+      })
+      .filter((row) => row.total > 0)
+      .sort((a, b) => b.total - a.total);
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const days = Array.from({ length: 7 }, (_, index) => {
+      const day = new Date(today);
+      day.setDate(today.getDate() - (6 - index));
+      const next = new Date(day);
+      next.setDate(day.getDate() + 1);
+      const done = relevant.filter((t) => {
+        if (!t.completed) return false;
+        const stamp = t.completedAt ? new Date(t.completedAt) : null;
+        return stamp && stamp >= day && stamp < next;
+      }).length;
+      return {
+        label: day.toLocaleDateString('ro-RO', { weekday: 'short' }).replace('.', ''),
+        date: day.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' }),
+        done,
+      };
+    });
+    const maxDone = Math.max(1, ...days.map((day) => day.done));
+    return { categoryRows, days, maxDone };
+  }, [tasks, categories, selectedCategoryId, period]);
+
+  const completionRate = periodStats.total
+    ? Math.round((periodStats.completed / periodStats.total) * 100)
+    : 0;
+
+
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
       <StatusBar barStyle="dark-content" backgroundColor="#F0F4FF" />
@@ -636,6 +803,67 @@ export default function ProgressScreen() {
             ))}
           </View>
         </ScrollView>
+
+        {/* ── 1b. Grafice de progres ── */}
+        <View style={styles.chartCard}>
+          <View style={styles.chartHeader}>
+            <Text style={styles.chartTitle}>📊 Progres general</Text>
+            <Text style={[styles.chartPercent, { color: completionRate >= 50 ? '#27AE60' : '#F5A623' }]}>
+              {completionRate}%
+            </Text>
+          </View>
+          <View style={styles.chartTrack}>
+            <View style={[
+              styles.chartFill,
+              {
+                width: `${completionRate}%`,
+                backgroundColor: completionRate >= 50 ? '#27AE60' : '#F5A623',
+              },
+            ]} />
+          </View>
+          <Text style={styles.chartHint}>
+            {periodStats.completed} finalizate din {periodStats.total} task-uri în perioada selectată
+          </Text>
+
+          <Text style={[styles.chartTitle, { marginTop: 16, marginBottom: 8 }]}>
+            🗓️ Finalizări în ultimele 7 zile
+          </Text>
+          <View style={styles.dayChartRow}>
+            {chartData.days.map((day) => (
+              <View key={day.date} style={styles.dayChartColumn}>
+                <Text style={styles.dayChartValue}>{day.done}</Text>
+                <View style={styles.dayChartTrack}>
+                  <View style={[
+                    styles.dayChartBar,
+                    { height: Math.max(4, Math.round((day.done / chartData.maxDone) * 70)) },
+                  ]} />
+                </View>
+                <Text style={styles.dayChartLabel}>{day.label}</Text>
+              </View>
+            ))}
+          </View>
+
+          {!selectedCategoryId && chartData.categoryRows.length > 0 ? (
+            <>
+              <Text style={[styles.chartTitle, { marginTop: 16, marginBottom: 8 }]}>
+                📁 Comparație categorii
+              </Text>
+              {chartData.categoryRows.slice(0, 10).map((row) => (
+                <View key={row.id} style={styles.categoryBarRow}>
+                  <Text style={styles.categoryBarLabel} numberOfLines={1}>
+                    {row.icon} {row.name}
+                  </Text>
+                  <View style={styles.categoryBarTrack}>
+                    <View style={[styles.categoryBarFill, { width: `${row.rate}%`, backgroundColor: row.color }]} />
+                  </View>
+                  <Text style={[styles.categoryBarValue, { color: row.color }]}>
+                    {row.done}/{row.total}
+                  </Text>
+                </View>
+              ))}
+            </>
+          ) : null}
+        </View>
 
         {/* ── 2. Categorii ── */}
         <Text style={styles.sectionLabel}>Categorie</Text>
@@ -758,6 +986,7 @@ export default function ProgressScreen() {
                     allTasks={tasks}
                     color={cat?.color || '#4A6CF7'}
                     period={period}
+                    navigation={navigation}
                   />
                 );
               })
@@ -807,6 +1036,41 @@ const styles = StyleSheet.create({
   statIcon: { fontSize: 20, marginBottom: 4 },
   statValue: { fontSize: 22, fontWeight: '800' },
   statLabel: { fontSize: 11, color: '#9BA8C0', fontWeight: '600', marginTop: 2 },
+
+  // Grafice
+  chartCard: {
+    backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 10,
+    shadowColor: '#2C3E6B', shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.07, shadowRadius: 6, elevation: 2,
+  },
+  chartHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  chartTitle: { fontSize: 14, fontWeight: '800', color: '#2C3E6B' },
+  chartPercent: { fontSize: 20, fontWeight: '800' },
+  chartTrack: {
+    height: 14, borderRadius: 7, backgroundColor: '#EEF2FF',
+    overflow: 'hidden', marginTop: 10,
+  },
+  chartFill: { height: '100%', borderRadius: 7 },
+  chartHint: { fontSize: 11, color: '#7B8AB8', marginTop: 6 },
+  dayChartRow: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end',
+  },
+  dayChartColumn: { alignItems: 'center', flex: 1 },
+  dayChartValue: { fontSize: 10, fontWeight: '700', color: '#5A6A9A' },
+  dayChartTrack: {
+    height: 74, width: 18, justifyContent: 'flex-end',
+    backgroundColor: '#EEF2FF', borderRadius: 9, overflow: 'hidden', marginTop: 4,
+  },
+  dayChartBar: { width: '100%', borderRadius: 9, backgroundColor: '#4A6CF7' },
+  dayChartLabel: { fontSize: 10, color: '#9BA8C0', marginTop: 4, textTransform: 'capitalize' },
+  categoryBarRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 7 },
+  categoryBarLabel: { width: 118, fontSize: 11, fontWeight: '600', color: '#5A6A9A' },
+  categoryBarTrack: {
+    flex: 1, height: 10, borderRadius: 5,
+    backgroundColor: '#EEF2FF', overflow: 'hidden',
+  },
+  categoryBarFill: { height: '100%', borderRadius: 5 },
+  categoryBarValue: { width: 46, fontSize: 10, fontWeight: '700', textAlign: 'right' },
 
   // Categorii
   sectionLabel: { fontSize: 13, fontWeight: '700', color: '#7B8AB8', marginTop: 12, marginBottom: 6 },

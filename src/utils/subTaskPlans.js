@@ -56,7 +56,7 @@ const CATEGORY_COMPLETION_KEYS = {
   casa: ['duration_minutes'],
   locuinta: ['duration_minutes', 'total_cost'],
   studiu: ['pages_read', 'study_minutes', 'rating', 'book_purchase_cost'],
-  dezvoltarepersonala: ['pages_read', 'study_minutes', 'rating', 'book_purchase_cost'],
+  dezvoltarepersonala: ['pages_read', 'study_minutes', 'rating', 'book_purchase_cost', 'course_total_cost'],
   sarbatori: ['actual_cost', 'quantity'],
   aniversari: ['actual_cost', 'quantity'],
   buget: ['actual_amount', 'amount'],
@@ -84,7 +84,21 @@ const CATEGORY_DOMAIN_DETAIL_KEYS = {
   casa: ['location', 'mealName', 'meetingWith'],
   locuinta: ['location', 'mealName', 'meetingWith'],
   studiu: ['bookTitle', 'pagesRead', 'totalPages', 'studyMinutes', 'books'],
-  dezvoltarepersonala: ['bookTitle', 'pagesRead', 'totalPages', 'studyMinutes', 'books'],
+  dezvoltarepersonala: [
+    'bookTitle',
+    'pagesRead',
+    'totalPages',
+    'studyMinutes',
+    'books',
+    'courses',
+    'courseTotal',
+    'proposalName',
+    'proposalTarget',
+    'proposalProgress',
+    'proposalPeriodStart',
+    'proposalPeriodEnd',
+    'proposalReminderTime',
+  ],
   sanatate: ['location', 'healthExercises'],
   masini: ['insuranceName', 'serviceName', 'tiresName', 'fuelName', 'price', 'location'],
   taskuriintreconturi: ['location', 'note', 'recipientName'],
@@ -222,4 +236,39 @@ export function getHealthExercisePlan(exercises = []) {
         + Math.max(0, rounds - 1) * pauseSeconds,
     };
   }, { repetitions: 0, durationSeconds: 0 });
+}
+
+function toNumber(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const number = Number(String(value).replace(',', '.'));
+  return Number.isFinite(number) ? number : null;
+}
+
+// ─── Cursuri (Dezvoltare personală) ──────────────────────────────────────────
+// Durata unui curs, în minute (zile × 24h + ore).
+export function getCourseDurationMinutes(course) {
+  const days = toNumber(course?.days) || 0;
+  const hours = toNumber(course?.hours) || 0;
+  const total = days * 24 * 60 + hours * 60;
+  return total > 0 ? total : 0;
+}
+
+export function getCoursesDurationMinutes(courses = []) {
+  return courses.reduce((total, course) => total + getCourseDurationMinutes(course), 0);
+}
+
+// Prețul unui curs: preț fix dacă e completat, altfel nr. ședințe × preț/ședință.
+export function getCourseTotalCost(course) {
+  const fixed = toNumber(course?.total);
+  if (fixed !== null && fixed > 0) return fixed;
+  const sessions = toNumber(course?.sessions);
+  const pricePerSession = toNumber(course?.pricePerSession);
+  if (sessions === null || sessions <= 0 || pricePerSession === null || pricePerSession < 0) {
+    return 0;
+  }
+  return sessions * pricePerSession;
+}
+
+export function getCoursesTotalCost(courses = []) {
+  return courses.reduce((total, course) => total + getCourseTotalCost(course), 0);
 }

@@ -1,10 +1,14 @@
-const CACHE_NAME = 'taskmanager-shell-v3';
+const CACHE_NAME = 'taskmanager-shell-v5';
 const APP_SHELL = ['/', '/manifest.json', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
+      // Fiecare resursă este adăugată separat, ca instalarea service worker-ului
+      // să nu eșueze dacă un singur fișier lipsește.
+      .then((cache) => Promise.all(
+        APP_SHELL.map((url) => cache.add(url).catch(() => undefined)),
+      ))
       .then(() => self.skipWaiting()),
   );
 });

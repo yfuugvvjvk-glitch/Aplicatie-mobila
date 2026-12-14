@@ -49,6 +49,42 @@ function getLocalNotificationOptions(task) {
 
 const DAILY_REMINDER_MAX_DAYS = 30;
 
+function formatTimeRo(value) {
+  if (!value) return '';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' });
+}
+
+function getSubTaskTitles(task) {
+  return (task.subTasks || [])
+    .map((item) => (typeof item === 'string' ? item : item?.title))
+    .filter((title) => typeof title === 'string' && title.trim().length > 0);
+}
+
+/**
+ * Mesajul standard al notificării:
+ * „La ora HH:MM aveți de făcut taskul «X», care are subtaskurile: a, b, c.
+ *  Taskul începe la ora HH:MM și se termină la ora HH:MM.”
+ */
+export function buildTaskNotificationBody(task, referenceTime = new Date()) {
+  const startLabel = formatTimeRo(task.startsAt) || formatTimeRo(task.dueDate);
+  const endLabel = formatTimeRo(task.endsAt);
+  const timeLabel = formatTimeRo(referenceTime) || startLabel;
+  const parts = [`La ora ${timeLabel} aveți de făcut taskul „${task.title}”.`];
+
+  const subTaskTitles = getSubTaskTitles(task);
+  if (subTaskTitles.length) {
+    parts.push(`Subtaskuri: ${subTaskTitles.join(', ')}.`);
+  }
+  if (startLabel) {
+    parts.push(endLabel
+      ? `Taskul începe la ora ${startLabel} și se termină la ora ${endLabel}.`
+      : `Taskul începe la ora ${startLabel}.`);
+  }
+  return parts.join(' ');
+}
+
 function parseReminderTime(value) {
   const match = String(value || '').match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
   if (!match) return { hour: 18, minute: 0 };
@@ -91,6 +127,112 @@ export function getDailyReminderConfig(task) {
   return { start: windowStart, end: windowEnd, hour, minute, methods };
 }
 
+const REMINDER_OFFSET_UNITS = ['days', 'weeks', 'months', 'years'];
+
+/**
+ * Reminder personalizat: „cu X zile/luni/ani înainte de început sau de final”.
+ * Funcționează și pentru seriile cu repetiție ciclică — fiecare apariție viitoare
+ * primește propriul reminder, calculat față de data ei.
+ */
+export function getReminderOffsetConfig(task) {
+  if (!task || task.completed) return null;
+  const offset = task.reminderOffset || task.domainDetails?.reminderOffset;
+  if (!offset) return null;
+  const amount = Number(offset.amount);
+  if (!(amount > 0)) return null;
+  const unit = REMINDER_OFFSET_UNITS.includes(offset.unit) ? offset.unit : 'days';
+  const anchor = offset.anchor === 'end' ? 'end' : 'start';
+
+  const methods = task.domainDetails?.notificationMethods || ['device'];
+  const usesDevice = Array.isArray(methods)
+    && (methods.includes('device') || methods.includes('vibrate'));
+  if (!usesDevice) return null;
+
+  const { hour, minute } = parseReminderTime(offset.time || '09:00');
+  return { amount, unit, anchor, hour, minute };
+}
+
+function subtractReminderOffset(value, amount, unit) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  if (unit === 'days') {
+    date.setDate(date.getDate() - amount);
+  } else if (unit === 'weeks') {
+    date.setDate(date.getDate() - 7 * amount);
+  } else if (unit === 'months') {
+    const day = date.getDate();
+    date.setDate(1);
+    date.setMonth(date.getMonth() - amount);
+    const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+    date.setDate(Math.min(day, lastDay));
+  } else if (unit === 'years') {
+    const month = date.getMonth();
+    const day = date.getDate();
+    date.setDate(1);
+    date.setFullYear(date.getFullYear() - amount);
+    date.setMonth(month);
+    const lastDay = new Date(date.getFullYear(), month + 1, 0).getDate();
+    date.setDate(Math.min(day, lastDay));
+  }
+  return date;
+}
+
+// Data de referință (început sau termen) pentru apariția curentă a taskului.
+// Fiecare apariție din seria ciclică își programează propriul reminder, astfel
+// încât seria primește un reminder înaintea fiecărei apariții, fără duplicate.
+function getReminderAnchorValue(task, anchor) {
+  const baseKey = anchor === 'end'
+    ? (task.dueDate ? 'dueDate' : (task.endsAt ? 'endsAt' : null))
+    : (task.startsAt ? 'startsAt' : (task.dueDate ? 'dueDate' : null));
+  const baseValue = baseKey ? task[baseKey] : null;
+  if (!baseValue || Number.isNaN(new Date(baseValue).getTime())) return null;
+  return baseValue;
+}
+
+async function scheduleOffsetReminderNotifications(task, options) {
+  const config = getReminderOffsetConfig(task);
+  if (!config || !options.shouldSchedule) return [];
+
+  const anchorValue = getReminderAnchorValue(task, config.anchor);
+  if (!anchorValue) return [];
+
+  const unitLabels = { days: 'zile', weeks: 'săptămâni', months: 'luni', years: 'ani' };
+  const anchorLabel = config.anchor === 'end' ? 'termenul' : 'începutul';
+  const body = `Mai sunt ${config.amount} ${unitLabels[config.unit]} până la ${anchorLabel} taskului „${task.title}”.`;
+
+  const now = new Date();
+  const notifyAt = subtractReminderOffset(anchorValue, config.amount, config.unit);
+  if (!notifyAt) return [];
+  notifyAt.setHours(config.hour, config.minute, 0, 0);
+  if (notifyAt <= now) return [];
+
+  const hasPermission = await requestNotificationPermission();
+  if (!hasPermission) return [];
+  await ensureAndroidNotificationChannel(options.channelId, options.vibrate, options.sound);
+
+  if (Platform.OS === 'web') {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return [];
+    const key = `${task.id}:offset:${notifyAt.getTime()}`;
+    return [scheduleWebNotificationAt(key, notifyAt, `⏳ ${task.title}`, body)];
+  }
+  if (!Notifications) return [];
+  const notificationId = await Notifications.scheduleNotificationAsync({
+    content: {
+      title: `⏳ ${task.title}`,
+      body,
+      sound: options.sound,
+      priority: Notifications.AndroidNotificationPriority.HIGH,
+      data: { taskId: task.id, reminderOffset: true },
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      date: notifyAt,
+      channelId: options.channelId,
+    },
+  });
+  return [notificationId];
+}
+
 function showWebNotification(title, body) {
   new Notification(title, { body, icon: '/icon-192.png' });
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -118,17 +260,36 @@ function scheduleWebNotificationAt(key, notifyAt, title, body) {
   return `web-${webNotificationTimers.get(key)}`;
 }
 
+const PROPOSAL_NOTIFICATION_WINDOW = 60;
+
+function getProposalReminderConfig(subTask) {
+  const details = subTask?.domainDetails || {};
+  const startRaw = details.proposalPeriodStart;
+  const endRaw = details.proposalPeriodEnd;
+  const time = details.proposalReminderTime;
+  if (!startRaw || !endRaw || !time) return null;
+  const start = new Date(`${startRaw}T00:00:00`);
+  const end = new Date(`${endRaw}T23:59:59`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return null;
+  const [hour, minute] = String(time).split(':').map(Number);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+  return { start, end, hour, minute };
+}
+
 async function scheduleSubTaskNotifications(task, options) {
   const scheduledIds = [];
-  const subTasks = (task.subTasks || []).filter((item) =>
-    typeof item !== 'string'
-      && !item.completed
-      && (item.kind === 'medication'
-        ? normalizeMedicationPlans(item.medication).some((medication) =>
-          medication.startDate && medication.endDate && medication.times.length,
-        )
-        : item.startsAt),
-  );
+  const subTasks = (task.subTasks || []).filter((item) => {
+    if (typeof item === 'string' || item.completed) return false;
+    if (item.kind === 'medication') {
+      return normalizeMedicationPlans(item.medication).some((medication) =>
+        medication.startDate && medication.endDate && medication.times.length,
+      );
+    }
+    if (item.kind === 'proposal') {
+      return Boolean(getProposalReminderConfig(item));
+    }
+    return Boolean(item.startsAt);
+  });
   if (!options.shouldSchedule || !subTasks.length) return scheduledIds;
   let scheduledMedicationCount = 0;
 
@@ -182,9 +343,53 @@ async function scheduleSubTaskNotifications(task, options) {
       continue;
     }
 
+    if (subTask.kind === 'proposal') {
+      const config = getProposalReminderConfig(subTask);
+      if (config) {
+        const details = subTask.domainDetails || {};
+        const target = Number(details.proposalTarget) || 0;
+        const progress = Number(details.proposalProgress) || 0;
+        const progressText = target > 0 ? ` · progres ${progress}/${target}` : '';
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const firstDay = new Date(Math.max(config.start.getTime(), todayStart));
+        let scheduledProposalCount = 0;
+        for (let day = firstDay; day <= config.end; day.setDate(day.getDate() + 1)) {
+          if (scheduledProposalCount >= PROPOSAL_NOTIFICATION_WINDOW) break;
+          const notifyAt = new Date(day);
+          notifyAt.setHours(config.hour, config.minute, 0, 0);
+          if (notifyAt <= now) continue;
+          const body = `Propunere „${subTask.title}”${progressText}. Nu uita să continui progresul.`;
+          if (Platform.OS === 'web') {
+            if (!('Notification' in window) || Notification.permission !== 'granted') continue;
+            const key = `${task.id}:${subTask.id}:proposal:${notifyAt.getTime()}`;
+            scheduledIds.push(scheduleWebNotificationAt(key, notifyAt, `🎯 ${subTask.title}`, body));
+          } else if (Notifications) {
+            const notificationId = await Notifications.scheduleNotificationAsync({
+              content: {
+                title: `🎯 ${subTask.title}`,
+                body,
+                sound: options.sound,
+                priority: Notifications.AndroidNotificationPriority.HIGH,
+                data: { taskId: task.id, subTaskId: subTask.id },
+              },
+              trigger: {
+                type: Notifications.SchedulableTriggerInputTypes.DATE,
+                date: notifyAt,
+                channelId: options.channelId,
+              },
+            });
+            scheduledIds.push(notificationId);
+          }
+          scheduledProposalCount += 1;
+        }
+        continue;
+      }
+    }
+
     const notifyAt = new Date(subTask.startsAt);
     if (Number.isNaN(notifyAt.getTime()) || notifyAt <= new Date()) continue;
-    const body = `Începe subtaskul: ${subTask.title}`;
+    const body = `Începe subtaskul „${subTask.title}”. ${buildTaskNotificationBody(task, notifyAt)}`;
     if (Platform.OS === 'web') {
       if (!('Notification' in window) || Notification.permission !== 'granted') continue;
       const key = `${task.id}:${subTask.id}:start`;
@@ -223,7 +428,7 @@ async function scheduleAutomaticDeadlineNotification(task, options) {
   if (!hasPermission) return null;
   await ensureAndroidNotificationChannel(options.channelId, options.vibrate, options.sound);
 
-  const body = 'Termenul taskului este astăzi. Dacă nu ai terminat, actualizează termenul.';
+  const body = `${buildTaskNotificationBody(task, notifyAt)} Astăzi este termenul-limită.`;
   if (Platform.OS === 'web') {
     const key = `${task.id}:deadline`;
     const previousTimer = webNotificationTimers.get(key);
@@ -282,8 +487,7 @@ async function scheduleDailyReminderNotifications(task, options) {
     notifyAt.setHours(config.hour, config.minute, 0, 0);
     const dateKey = `${notifyAt.getFullYear()}-${notifyAt.getMonth() + 1}-${notifyAt.getDate()}`;
     if (notifyAt > now) {
-      const timeLabel = `${String(config.hour).padStart(2, '0')}:${String(config.minute).padStart(2, '0')}`;
-      const body = `Taskul „${task.title}” trebuie finalizat până la ora ${timeLabel}.`;
+      const body = buildTaskNotificationBody(task, notifyAt);
       if (Platform.OS === 'web') {
         if ('Notification' in window && Notification.permission === 'granted') {
           const key = `${task.id}:daily:${dateKey}`;
@@ -369,13 +573,16 @@ export async function scheduleTaskNotification(task) {
   const deadlineNotificationId = await scheduleAutomaticDeadlineNotification(task, notificationOptions);
   const subTaskNotificationIds = await scheduleSubTaskNotifications(task, notificationOptions);
   const dailyNotificationIds = await scheduleDailyReminderNotifications(task, notificationOptions);
+  const offsetNotificationIds = await scheduleOffsetReminderNotifications(task, notificationOptions);
+  const firstScheduled = () =>
+    subTaskNotificationIds[0] || offsetNotificationIds[0] || dailyNotificationIds[0] || deadlineNotificationId;
   if (task.reminderAt && task.hasReminder) {
     const exactNotifyAt = new Date(task.reminderAt);
     if (exactNotifyAt <= new Date()) {
-      return subTaskNotificationIds[0] || dailyNotificationIds[0] || deadlineNotificationId;
+      return firstScheduled();
     }
     if (!notificationOptions.shouldSchedule) {
-      return subTaskNotificationIds[0] || dailyNotificationIds[0] || deadlineNotificationId;
+      return firstScheduled();
     }
     if (Platform.OS === 'web') {
       const key = `${task.id}:parent`;
@@ -408,7 +615,7 @@ export async function scheduleTaskNotification(task) {
       const notificationId = await Notifications.scheduleNotificationAsync({
         content: {
           title: `⏰ ${task.title}`,
-          body: 'Reminder exact configurat pentru acest task.',
+          body: buildTaskNotificationBody(task, exactNotifyAt),
           sound: notificationOptions.sound,
           priority: Notifications.AndroidNotificationPriority.HIGH,
           data: { taskId: task.id },
@@ -422,25 +629,30 @@ export async function scheduleTaskNotification(task) {
       return notificationId;
     }
   }
-  return subTaskNotificationIds[0] || dailyNotificationIds[0] || deadlineNotificationId;
+  return firstScheduled();
 }
 
 export async function refreshTaskNotifications(tasks) {
   for (const task of tasks) {
     if (String(task.id).startsWith('demo-task-')) continue;
-    const hasSubTaskReminder = (task.subTasks || []).some((item) =>
-      typeof item !== 'string'
-        && !item.completed
-        && (item.kind === 'medication'
-          ? normalizeMedicationPlans(item.medication).some((medication) =>
-            medication.startDate && medication.endDate && medication.times.length,
-          )
-          : item.startsAt),
-    );
+    const hasSubTaskReminder = (task.subTasks || []).some((item) => {
+      if (typeof item === 'string' || item.completed) return false;
+      if (item.kind === 'medication') {
+        return normalizeMedicationPlans(item.medication).some((medication) =>
+          medication.startDate && medication.endDate && medication.times.length,
+        );
+      }
+      if (item.kind === 'proposal') {
+        return Boolean(getProposalReminderConfig(item));
+      }
+      return Boolean(item.startsAt);
+    });
     const hasDailyReminder = Boolean(getDailyReminderConfig(task));
+    const hasOffsetReminder = Boolean(getReminderOffsetConfig(task));
     if ((!task.reminderAt || !task.hasReminder)
       && !hasSubTaskReminder
       && !hasDailyReminder
+      && !hasOffsetReminder
       && !task.dueDate) continue;
     await cancelTaskNotifications(task.id);
     await scheduleTaskNotification(task);

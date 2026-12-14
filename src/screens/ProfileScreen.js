@@ -20,9 +20,10 @@ import { useTask } from "../context/TaskContext";
 import { getCloudTaskSummary } from "../services/sync";
 import { requireSupabase } from "../services/supabase";
 import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
-import { buildTaskHtml, buildTaskCsv, downloadTaskPdf, downloadTextFile } from "../utils/exportData";
+import { buildTaskHtml, buildTaskCsv, buildTaskJson, downloadTaskPdf, downloadTextFile } from "../utils/exportData";
 import { DEMO_TEST_ACCOUNTS, DEMO_TEST_PASSWORD } from "../utils/demoAccounts";
 
 const DEMO_ROLE_LABELS = {
@@ -56,6 +57,7 @@ export default function ProfileScreen({ navigation }) {
     getStats,
     tasks,
     categories,
+    importTasks,
     organizations,
     departments,
     syncStatus,
@@ -71,6 +73,8 @@ export default function ProfileScreen({ navigation }) {
   const [profileAvatar, setProfileAvatar] = useState(user?.avatarUrl || "");
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSaveError, setProfileSaveError] = useState("");
+  const [importingTasks, setImportingTasks] = useState(false);
+  const [importMessage, setImportMessage] = useState("");
   const [cloudSummary, setCloudSummary] = useState(null);
   const [cloudSummaryLoading, setCloudSummaryLoading] = useState(false);
   const [cloudSummaryError, setCloudSummaryError] = useState("");
@@ -91,6 +95,7 @@ export default function ProfileScreen({ navigation }) {
     && typeof navigator !== "undefined"
     && /electron|vscode|code\/\d/i.test(navigator.userAgent)
   ));
+  const [installModalVisible, setInstallModalVisible] = useState(false);
   const [supportSearch, setSupportSearch] = useState("");
   const [supportResults, setSupportResults] = useState([]);
   const [selectedSupportUser, setSelectedSupportUser] = useState(null);
@@ -288,6 +293,7 @@ export default function ProfileScreen({ navigation }) {
     if (Platform.OS !== "web") return;
     if (!deferredInstallPrompt) {
       setShowInstallInstructions(true);
+      setInstallModalVisible(true);
       return;
     }
     try {
@@ -301,25 +307,81 @@ export default function ProfileScreen({ navigation }) {
         setShowInstallInstructions(false);
       } else {
         setShowInstallInstructions(true);
+        setInstallModalVisible(true);
       }
     } catch (error) {
       setShowInstallInstructions(true);
+      setInstallModalVisible(true);
       Alert.alert(
         "Instalarea nu a pornit",
-        error.message || "Încearcă opțiunea de instalare din meniul browserului.",
+        error.message || "Încearcă pașii de instalare din ghid.",
       );
     }
   };
 
-  const installInstructions = Platform.OS === "web" && typeof navigator !== "undefined"
-    ? /iphone|ipad|ipod/i.test(navigator.userAgent)
-      ? "În Safari, apasă Partajare, apoi „Adăugați la ecranul principal”."
-      : /android/i.test(navigator.userAgent)
-      ? "În Chrome, deschide meniul ⋮ și alege „Instalează aplicația” sau „Adaugă pe ecranul de pornire”."
-      : /electron|vscode|code\/\d/i.test(navigator.userAgent)
-      ? "Browserul integrat în VS Code nu poate instala aplicații web. Deschide aplicația în Chrome sau Edge pe dispozitivul pe care vrei s-o instalezi, apoi folosește meniul browserului → „Instalează aplicația”. Pentru telefon, aplicația trebuie deschisă pe o adresă HTTPS accesibilă de pe telefon; localhost-ul calculatorului nu este accesibil de pe telefon."
-      : "Apasă „Instalează aplicația” aici. Dacă browserul nu afișează confirmarea, deschide meniul Chrome/Edge și alege „Instalează aplicația”."
-    : "";
+  // Ghid de instalare adaptat platformei și securității conexiunii.
+  const installGuide = (() => {
+    if (Platform.OS !== "web" || typeof navigator === "undefined") {
+      return { title: "Instalare", steps: ["Folosești deja versiunea instalată a aplicației."], note: "" };
+    }
+    const ua = navigator.userAgent;
+    const hostname = typeof window !== "undefined" ? window.location?.hostname || "" : "";
+    const isSecure = typeof window !== "undefined" && (window.isSecureContext
+      || hostname === "localhost" || hostname === "127.0.0.1");
+    const note = isSecure
+      ? ""
+      : "Instalarea funcționează doar pe o adresă HTTPS (sau localhost). Dacă testezi pe un IP din rețea, deschide versiunea publicată pe HTTPS.";
+    if (/iphone|ipad|ipod/i.test(ua)) {
+      return {
+        title: "Instalare pe iPhone / iPad (Safari)",
+        steps: [
+          "Deschide aplicația în Safari.",
+          "Apasă butonul Partajare (pătratul cu săgeată în sus) din bara de jos.",
+          "Derulează în listă și alege „Adaugă la ecranul principal”.",
+          "Apasă „Adaugă”. Aplicația apare ca o iconiță pe ecran.",
+        ],
+        note,
+      };
+    }
+    if (/android/i.test(ua)) {
+      return {
+        title: "Instalare pe Android (Chrome)",
+        steps: [
+          "Deschide aplicația în Chrome.",
+          "Apasă butonul „Instalează aplicația” de pe acest ecran sau meniul ⋮ din dreapta sus.",
+          "Alege „Instalează aplicația” sau „Adaugă pe ecranul de pornire”.",
+          "Confirmă „Instalează”.",
+        ],
+        note,
+      };
+    }
+    if (/electron|vscode|code\/\d/i.test(ua)) {
+      return {
+        title: "Browserul din VS Code nu poate instala aplicația",
+        steps: [
+          "Deschide adresa aplicației într-un browser real (Chrome sau Edge).",
+          "Pe calculator: folosește iconița de instalare din bara de adrese sau meniul ⋮ → „Instalează TaskManager”.",
+          "Pe telefon: deschide aplicația pe o adresă HTTPS accesibilă de pe telefon (localhost-ul calculatorului nu este accesibil de pe telefon).",
+          "Urmează pașii pentru Android sau iPhone de mai sus.",
+        ],
+        note,
+      };
+    }
+    return {
+      title: "Instalare pe calculator (Chrome / Edge)",
+      steps: [
+        "Deschide aplicația în Chrome sau Edge.",
+        "Apasă iconița de instalare (⊕ / ecran cu săgeată) din bara de adrese.",
+        "Sau deschide meniul ⋮ → „Instalează TaskManager”.",
+        "Apasă „Instalează” în fereastra de confirmare.",
+      ],
+      note,
+    };
+  })();
+
+  const installInstructions = installGuide.note
+    ? `${installGuide.title}. ${installGuide.note}`
+    : installGuide.title;
 
   const openProfileEditor = () => {
     setProfileName(user?.name || "");
@@ -376,26 +438,26 @@ export default function ProfileScreen({ navigation }) {
       if (format === 'json') {
         await downloadTextFile(
           'taskmanager-taskuri.json',
-          JSON.stringify(enrichedTasks, null, 2),
+          buildTaskJson(enrichedTasks, categories),
           'application/json',
         );
       } else if (format === 'csv') {
         await downloadTextFile(
           'taskmanager-taskuri.csv',
-          buildTaskCsv(enrichedTasks),
+          buildTaskCsv(enrichedTasks, categories),
           'text/csv;charset=utf-8',
         );
       } else if (format === 'word') {
         await downloadTextFile(
           'taskmanager-taskuri.doc',
-          buildTaskHtml(enrichedTasks, 'Raport task-uri TaskManager'),
+          buildTaskHtml(enrichedTasks, 'Raport task-uri TaskManager', categories),
           'application/msword',
         );
       } else if (format === 'pdf') {
         if (Platform.OS === 'web') {
-          downloadTaskPdf(enrichedTasks, 'Raport task-uri TaskManager');
+          downloadTaskPdf(enrichedTasks, 'Raport task-uri TaskManager', categories);
         } else {
-          const html = buildTaskHtml(enrichedTasks, 'Raport task-uri TaskManager');
+          const html = buildTaskHtml(enrichedTasks, 'Raport task-uri TaskManager', categories);
           const file = await Print.printToFileAsync({ html });
           if (!(await Sharing.isAvailableAsync())) {
             throw new Error('Partajarea fișierelor nu este disponibilă pe acest dispozitiv.');
@@ -408,6 +470,71 @@ export default function ProfileScreen({ navigation }) {
       }
     } catch (error) {
       setProfileSaveError(error.message || 'Exportul nu a putut fi creat.');
+    }
+  };
+
+  // Citește conținutul unui fișier ales (web: File/blob, nativ: expo-file-system).
+  const readPickedFileText = async (asset) => {
+    if (Platform.OS === 'web') {
+      if (asset.file && typeof asset.file.text === 'function') {
+        return asset.file.text();
+      }
+      const response = await fetch(asset.uri);
+      if (!response.ok) throw new Error('Fișierul nu a putut fi citit.');
+      return response.text();
+    }
+    const { File } = require('expo-file-system');
+    const file = new File(asset.uri);
+    return file.text();
+  };
+
+  // Importă task-uri dintr-un fișier JSON exportat anterior (transfer între
+  // dispozitive). Se face merge — înregistrările existente sunt ignorate.
+  const importTasksFromFile = async () => {
+    setImportMessage('');
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/plain', '*/*'],
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const rawText = await readPickedFileText(result.assets[0]);
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        throw new Error('Fișierul selectat nu este un JSON valid.');
+      }
+      const tasksToImport = Array.isArray(parsed) ? parsed : parsed?.tasks;
+      if (!Array.isArray(tasksToImport) || !tasksToImport.length) {
+        throw new Error('Fișierul nu conține task-uri de importat.');
+      }
+      const categoriesToImport = Array.isArray(parsed?.categories) ? parsed.categories : [];
+      const message = `Fișierul conține ${tasksToImport.length} task-uri și ${categoriesToImport.length} categorii. `
+        + 'Vor fi adăugate în contul curent (cele care există deja sunt ignorate). Continuați?';
+      const confirmed = await new Promise((resolve) => {
+        if (Platform.OS === 'web') {
+          resolve(window.confirm(message));
+          return;
+        }
+        Alert.alert('Import task-uri', message, [
+          { text: 'Anulează', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'Importă', style: 'default', onPress: () => resolve(true) },
+        ]);
+      });
+      if (!confirmed) return;
+      setImportingTasks(true);
+      const summary = await importTasks({ tasks: tasksToImport, categories: categoriesToImport });
+      const doneMessage = `Import finalizat: ${summary.tasksAdded} task-uri adăugate, `
+        + `${summary.categoriesAdded} categorii adăugate`
+        + (summary.tasksSkipped ? `, ${summary.tasksSkipped} deja existente (ignorate)` : '')
+        + '.';
+      setImportMessage(doneMessage);
+      await refreshData();
+    } catch (error) {
+      setImportMessage(error.message || 'Importul a eșuat.');
+    } finally {
+      setImportingTasks(false);
     }
   };
 
@@ -511,8 +638,6 @@ export default function ProfileScreen({ navigation }) {
                 {Platform.OS === "web"
                   ? appInstalled
                     ? "TaskManager este instalată și se deschide separat de browser."
-                    : typeof navigator !== "undefined" && /electron|vscode|code\/\d/i.test(navigator.userAgent)
-                    ? "Browserul din VS Code nu poate instala aplicația. Deschide versiunea web în Chrome sau Edge."
                     : "Instalează versiunea web ca aplicație pe dispozitivul curent."
                   : "Folosești deja versiunea instalată a aplicației."}
               </Text>
@@ -528,7 +653,16 @@ export default function ProfileScreen({ navigation }) {
               </TouchableOpacity>
             ) : null}
           </View>
-          {Platform.OS === "web" && showInstallInstructions && !appInstalled ? (
+          {Platform.OS === "web" && !appInstalled ? (
+            <TouchableOpacity
+              onPress={() => setInstallModalVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Vezi pașii de instalare"
+            >
+              <Text style={styles.installLink}>Cum instalez? Vezi pașii pentru dispozitivul meu</Text>
+            </TouchableOpacity>
+          ) : null}
+          {Platform.OS === "web" && showInstallInstructions && !appInstalled && installGuide.note ? (
             <Text style={styles.installHelp}>{installInstructions}</Text>
           ) : null}
         </View>
@@ -808,7 +942,11 @@ export default function ProfileScreen({ navigation }) {
           <View style={styles.syncTextBlock}>
             <Text style={styles.syncTitle}>
               {user?.isDemo
-                ? "Mod demo — date locale"
+                ? syncStatus === "syncing"
+                  ? "Se sincronizează..."
+                  : syncStatus === "synced"
+                    ? "Mod demo — date sincronizate"
+                    : "Mod demo — local"
                 : syncStatus === "synced"
                   ? "Date sincronizate"
                   : syncStatus === "syncing"
@@ -821,24 +959,24 @@ export default function ProfileScreen({ navigation }) {
             </Text>
             <Text style={styles.syncSubtitle}>
               {user?.isDemo
-                ? "Datele sunt criptate și păstrate doar pe acest telefon; nu se sincronizează în cloud."
+                ? syncStatus === "synced"
+                  ? "Datele din contul demo se sincronizează între dispozitive prin cloud."
+                  : "Datele din contul demo se sincronizează automat între dispozitive când există conexiune."
                 : syncError ||
                   (pendingChanges
                     ? `${pendingChanges} modificări vor fi reîncercate automat.`
                     : "Datele offline sunt criptate pe acest dispozitiv.")}
             </Text>
           </View>
-          {!user?.isDemo && (
-            <TouchableOpacity
-              style={styles.syncButton}
-              onPress={() => refreshData(user?.id)}
-              accessibilityRole="button"
-              accessibilityLabel="Sincronizează datele acum"
-              disabled={syncStatus === "syncing"}
-            >
-              <Text style={styles.syncButtonText}>Reîncearcă</Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity
+            style={styles.syncButton}
+            onPress={() => refreshData(user?.id)}
+            accessibilityRole="button"
+            accessibilityLabel="Sincronizează datele acum"
+            disabled={syncStatus === "syncing"}
+          >
+            <Text style={styles.syncButtonText}>Reîncearcă</Text>
+          </TouchableOpacity>
         </View>
 
         {!user?.isDemo && (
@@ -1033,6 +1171,25 @@ export default function ProfileScreen({ navigation }) {
             </TouchableOpacity>
           ))}
         </View>
+        <Text style={styles.importLabel}>
+          Importă task-uri din fișier JSON (transfer între dispozitive):
+        </Text>
+        <View style={styles.exportActions}>
+          <TouchableOpacity
+            style={[styles.exportButton, styles.importButton]}
+            onPress={importTasksFromFile}
+            disabled={importingTasks}
+            accessibilityRole="button"
+            accessibilityLabel="Importă task-uri dintr-un fișier JSON"
+          >
+            <Text style={styles.exportButtonText}>
+              {importingTasks ? '⏳ Se importă...' : '📥 Importă JSON'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+        {importMessage ? (
+          <Text style={styles.importMessage}>{importMessage}</Text>
+        ) : null}
       </View>
 
       {/* Buton delogare */}
@@ -1045,6 +1202,35 @@ export default function ProfileScreen({ navigation }) {
           <Text style={styles.logoutText}>🚪 Deconectare</Text>
         </TouchableOpacity>
       </ScrollView>
+      <Modal
+        visible={installModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setInstallModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{installGuide.title}</Text>
+            {installGuide.steps.map((step, index) => (
+              <Text key={step} style={styles.installStep}>
+                {`${index + 1}. ${step}`}
+              </Text>
+            ))}
+            {installGuide.note ? (
+              <Text style={styles.installNote}>{installGuide.note}</Text>
+            ) : null}
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalSaveButton}
+                onPress={() => setInstallModalVisible(false)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.modalSaveText}>Am înțeles</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
       <Modal
         visible={profileModalVisible}
         transparent
@@ -1218,7 +1404,18 @@ const styles = StyleSheet.create({
     borderRadius: 9,
   },
   installButtonText: { color: "#fff", fontSize: 12, fontWeight: "700" },
+  installLink: { color: "#4A6CF7", fontSize: 12, fontWeight: "700", textDecorationLine: "underline" },
   installHelp: { color: "#5A6A9A", fontSize: 12, lineHeight: 18 },
+  installStep: { color: "#42506E", fontSize: 13, lineHeight: 20, marginTop: 8 },
+  installNote: {
+    color: "#B45309",
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 12,
+    backgroundColor: "#FFF7E6",
+    borderRadius: 8,
+    padding: 10,
+  },
   demoAccountDirectory: {
     marginHorizontal: 20,
     marginTop: 16,
@@ -1427,6 +1624,9 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   exportButtonText: { color: "#425FBD", fontSize: 11, fontWeight: "700" },
+  importLabel: { color: "#5A6A9A", fontSize: 12, fontWeight: "600", marginTop: 14, marginBottom: 8 },
+  importButton: { backgroundColor: "#E5F6EC" },
+  importMessage: { color: "#2C3E6B", fontSize: 12, lineHeight: 17, marginTop: 10 },
   logoutBtn: {
     margin: 20,
     marginTop: 8,

@@ -38,6 +38,10 @@ export const SUBTASK_KINDS = {
   // Studiu
   READING: 'reading',
 
+  // Dezvoltare personală
+  COURSE: 'course',
+  PROPOSAL: 'proposal',
+
   // Cumpărături
   SHOPPING: 'shopping',
 };
@@ -106,6 +110,8 @@ export const CATEGORY_PRESETS = {
   ],
   dezvoltarepersonala: [
     { title: 'Lectură', kind: SUBTASK_KINDS.READING },
+    { title: 'Cursuri', kind: SUBTASK_KINDS.COURSE },
+    { title: 'Propuneri', kind: SUBTASK_KINDS.PROPOSAL },
   ],
   cumparaturi: [
     { title: 'Cumpărături magazin', kind: SUBTASK_KINDS.SHOPPING },
@@ -216,8 +222,17 @@ export function extractAllFinancialEntries(tasks, categories) {
       const dd = st.domainDetails || {};
       const kind = st.kind;
 
-      // Venituri directe
-      if (kind === SUBTASK_KINDS.INCOME || dd.budgetKind === 'income') {
+      // IGNORĂM task-urile demo vechi care nu au kind explicit 'income'/'expense'
+      // Ele folosesc metricValues cu total_cost etc. care nu sunt intrări bugetare reale
+      if (!kind || kind === 'standard') return;
+
+      // Suma intră în buget doar la finalizarea subtaskului respectiv.
+      if (!st.completed) return;
+      // Medicamentele nu intră în buget — doar reminder automat.
+      if (kind === SUBTASK_KINDS.MEDICATION) return;
+
+      // Venituri directe — doar subtask-uri cu kind='income' explicit
+      if (kind === SUBTASK_KINDS.INCOME) {
         (dd.financialItems || [{ amount: dd.amount, label: st.title, type: dd.incomeType }])
           .filter((item) => Number(item?.amount) > 0)
           .forEach((item) => {
@@ -235,8 +250,8 @@ export function extractAllFinancialEntries(tasks, categories) {
           });
       }
 
-      // Cheltuieli directe
-      if (kind === SUBTASK_KINDS.EXPENSE || dd.budgetKind === 'expense') {
+      // Cheltuieli directe — doar subtask-uri cu kind='expense' explicit
+      if (kind === SUBTASK_KINDS.EXPENSE) {
         (dd.financialItems || [{ amount: dd.amount, label: st.title, type: dd.expenseType }])
           .filter((item) => Number(item?.amount) > 0)
           .forEach((item) => {
@@ -254,10 +269,9 @@ export function extractAllFinancialEntries(tasks, categories) {
           });
       }
 
-      // Intrări financiare din alte categorii (locuință, mașini etc.)
+      // Intrări de la alte categorii speciale (mașini, locuință etc.) la finalizare
       if (dd.finalAmount != null && dd.finalBudgetKind && st.completed) {
         const amount = Number(dd.finalAmount);
-        const budgetKind = dd.finalBudgetKind;
         if (amount > 0) {
           const entry = {
             id: `${st.id}-final`,
@@ -265,14 +279,63 @@ export function extractAllFinancialEntries(tasks, categories) {
             taskTitle: task.title,
             label: st.title,
             amount,
-            type: dd.finalType || (budgetKind === 'income' ? 'other_income' : 'other_expense'),
+            type: dd.finalType || (dd.finalBudgetKind === 'income' ? 'other_income' : 'other_expense'),
             date: st.completedAt || task.completedAt || task.dueDate || task.createdAt,
             category: cat?.name || '',
             completed: true,
           };
-          if (budgetKind === 'income') incomes.push(entry);
+          if (dd.finalBudgetKind === 'income') incomes.push(entry);
           else expenses.push(entry);
         }
+      }
+
+      // Facturi și activități casă cu budgetKind explicit
+      if (dd.budgetKind === 'income' && Number(dd.amount) > 0 && kind !== 'standard') {
+        incomes.push({
+          id: `${st.id}-dd`,
+          taskId: task.id,
+          taskTitle: task.title,
+          label: st.title,
+          amount: Number(dd.amount),
+          type: 'other_income',
+          date: st.completedAt || task.completedAt || task.dueDate || task.createdAt,
+          category: cat?.name || '',
+          completed: !!st.completed,
+        });
+      }
+      if (dd.budgetKind === 'expense' && Number(dd.amount) > 0 && kind !== 'standard') {
+        expenses.push({
+          id: `${st.id}-dd`,
+          taskId: task.id,
+          taskTitle: task.title,
+          label: st.title,
+          amount: Number(dd.amount),
+          type: 'other_expense',
+          date: st.completedAt || task.completedAt || task.dueDate || task.createdAt,
+          category: cat?.name || '',
+          completed: !!st.completed,
+        });
+      }
+
+      // Facturi cu bills array
+      if (kind === 'bill' && Array.isArray(dd.bills)) {
+        dd.bills.forEach((bill) => {
+          const amount = Number(bill.amount);
+          if (amount <= 0) return;
+          const entry = {
+            id: `${st.id}-bill-${bill.id}`,
+            taskId: task.id,
+            taskTitle: task.title,
+            label: bill.name || st.title,
+            amount,
+            type: bill.budgetKind === 'income' ? 'other_income' : 'bill',
+            date: st.completedAt || task.completedAt || task.dueDate || task.createdAt,
+            category: cat?.name || '',
+            completed: !!st.completed,
+          };
+          if (bill.budgetKind === 'income') incomes.push(entry);
+          else expenses.push(entry);
+        });
       }
     });
   });

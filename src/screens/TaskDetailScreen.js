@@ -21,6 +21,7 @@ import {
   getVisibleSubTaskCompletionMetrics,
   getVisibleSubTaskDomainDetails,
   getVisibleSubTaskPlanMetrics,
+  getCourseTotalCost,
 } from '../utils/subTaskPlans';
 import {
   formatMedicationDose,
@@ -179,7 +180,7 @@ function isDateOverdue(isoDate) {
 
 export default function TaskDetailScreen({ navigation, route }) {
   const { taskId } = route.params;
-  const { user, tasks, categories, toggleTask, toggleSubTask, deleteTask } = useTask();
+  const { user, tasks, categories, toggleTask, toggleSubTask, incrementProposalProgress, deleteTask } = useTask();
 
   const task = tasks.find((t) => t.id === taskId);
   if (!task) {
@@ -458,6 +459,28 @@ export default function TaskDetailScreen({ navigation, route }) {
                   {item.title}
                 </Text>
               </TouchableOpacity>
+              {item.kind === 'proposal' ? (
+                <View style={styles.proposalRow}>
+                  <Text style={styles.description}>
+                    🎯 Progres: {Number(details.proposalProgress) || 0}/{Number(details.proposalTarget) || 0}
+                    {details.proposalPeriodStart ? ` · ${details.proposalPeriodStart}` : ''}
+                    {details.proposalPeriodEnd ? ` – ${details.proposalPeriodEnd}` : ''}
+                  </Text>
+                  {!item.completed && (Number(details.proposalProgress) || 0) < (Number(details.proposalTarget) || 0) ? (
+                    <TouchableOpacity
+                      style={styles.progressButton}
+                      onPress={() => incrementProposalProgress(task.id, item.id).catch((error) => {
+                        if (Platform.OS === 'web') window.alert(error.message || 'Progresul nu a putut fi actualizat.');
+                        else Alert.alert('Modificare eșuată', error.message || 'Progresul nu a putut fi actualizat.');
+                      })}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Adaugă un pas la ${item.title}`}
+                    >
+                      <Text style={styles.progressButtonText}>+1</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ) : null}
               {item.startsAt && item.endsAt ? (
                 <Text style={styles.description}>
                   Interval: {formatDateTime(item.startsAt)} – {formatDateTime(item.endsAt)}
@@ -483,6 +506,18 @@ export default function TaskDetailScreen({ navigation, route }) {
               ) : null}
               {details.studyMinutes != null ? (
                 <Text style={styles.description}>Timp de studiu: {details.studyMinutes} minute</Text>
+              ) : null}
+              {item.kind === 'course' && details.courses?.length ? (
+                <>
+                  {details.courses.map((course, index) => {
+                    const courseTotal = getCourseTotalCost(course);
+                    return (
+                      <Text key={course.id || index} style={styles.description}>
+                        🎓 {course.name || 'Curs'}{course.location ? ` · ${course.location}` : ''}{course.days ? ` · ${course.days} zile` : ''}{course.hours ? ` ${course.hours}h` : ''}{courseTotal > 0 ? ` · ${courseTotal.toFixed(2)} lei` : ''}
+                      </Text>
+                    );
+                  })}
+                </>
               ) : null}
               {details.mealName ? (
                 <Text style={styles.description}>Mâncare pregătită: {details.mealName}</Text>
@@ -691,6 +726,16 @@ const styles = StyleSheet.create({
   subTaskToggle: { flexDirection: 'row', alignItems: 'center', minHeight: 32, gap: 8 },
   subTaskCheck: { width: 22, color: '#7B8AB8', fontSize: 18, fontWeight: '700' },
   subTaskCheckDone: { color: '#27AE60' },
+  proposalRow: { marginTop: 4, marginBottom: 6 },
+  progressButton: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    borderRadius: 16,
+    backgroundColor: '#4A6CF7',
+  },
+  progressButtonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
   infoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16 },
   infoCard: {
     backgroundColor: '#F8FAFF',
