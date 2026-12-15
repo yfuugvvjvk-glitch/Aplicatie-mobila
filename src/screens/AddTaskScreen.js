@@ -38,6 +38,7 @@ import {
   normalizeVices,
   isValidRecycleTracker,
   normalizeRecycleProgress,
+  normalizeProposal,
 } from "../utils/subTaskPlans";
 import { DEMO_TEST_ACCOUNTS } from "../utils/demoAccounts";
 import {
@@ -305,15 +306,31 @@ export default function AddTaskScreen({ navigation, route }) {
   const subTaskPresets = getCategoryPresets(
     categoryOptions.find((item) => item.id === categoryId)?.name || ''
   );
+  // Când venim din calendar (pe un interval liber), pre-populăm ora de început
+  // și de sfârșit cu intervalul ales — utilizatorul le poate modifica.
+  const presetStartsAt = !isEdit ? getTaskDate(route?.params?.startsAt) : null;
+  const presetEndsAt = !isEdit ? getTaskDate(route?.params?.endsAt) : null;
   // dueDate stocat ca obiect Date sau null
   const [dueDate, setDueDate] = useState(() => {
-    if (!existingTask?.dueDate) return null;
-    const d = new Date(existingTask.dueDate);
-    return isNaN(d.getTime()) ? null : d;
+    if (existingTask?.dueDate) {
+      const d = new Date(existingTask.dueDate);
+      return isNaN(d.getTime()) ? null : d;
+    }
+    // Dacă venim din calendar cu o oră de început, punem și termenul în aceeași zi.
+    if (presetStartsAt) {
+      const d = new Date(presetStartsAt);
+      d.setHours(12, 0, 0, 0);
+      return d;
+    }
+    return null;
   });
   const [showDatePicker, setShowDatePicker] = useState(false);
-  const [startsAt, setStartsAt] = useState(() => getTaskDate(existingTask?.startsAt));
-  const [endsAt, setEndsAt] = useState(() => getTaskDate(existingTask?.endsAt));
+  const [startsAt, setStartsAt] = useState(
+    () => getTaskDate(existingTask?.startsAt) || presetStartsAt
+  );
+  const [endsAt, setEndsAt] = useState(
+    () => getTaskDate(existingTask?.endsAt) || presetEndsAt
+  );
   const [schedulePicker, setSchedulePicker] = useState(null);
   const [reminderAt, setReminderAt] = useState(() =>
     getTaskDate(existingTask?.reminderAt)
@@ -537,21 +554,18 @@ export default function AddTaskScreen({ navigation, route }) {
     }
     for (const subTask of subTasks) {
       if (subTask.kind === 'medication') {
-        const medication = subTask.medication;
-        const startDate = getDateOnly(medication?.startDate);
-        const endDate = getDateOnly(medication?.endDate);
-        if (
-          !medication?.name
-          || !medication?.dose
-          || !Number.isInteger(Number(medication?.timesPerDay))
-          || Number(medication.timesPerDay) !== medication.times?.length
-          || !medication.times?.length
-          || medication.times.some((time) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
-          || !startDate
-          || !endDate
-          || endDate < startDate
-        ) {
+        const medications = normalizeMedicationPlans(subTask.medication);
+        if (!medications.length || !medications.every(isValidMedicationPlan)) {
           newErrors.subTasks = `Completează numele, doza, orele și perioada pentru „${subTask.title}”.`;
+          break;
+        }
+        const parentStartDate = startsAt || dueDate ? getLocalDateValue(startsAt || dueDate) : '';
+        const parentEndDate = endsAt || dueDate ? getLocalDateValue(endsAt || dueDate) : '';
+        if (medications.some((medication) => (
+          (parentStartDate && medication.startDate < parentStartDate)
+          || (parentEndDate && medication.endDate > parentEndDate)
+        ))) {
+          newErrors.subTasks = `Perioada medicamentului din „${subTask.title}” trebuie să rămână în intervalul taskului principal.`;
           break;
         }
       }
@@ -561,12 +575,44 @@ export default function AddTaskScreen({ navigation, route }) {
           newErrors.subTasks = `Completează numele, cantitățile, unitatea și perioada pentru „${subTask.title}”.`;
           break;
         }
+        const parentStartDate = startsAt || dueDate ? getLocalDateValue(startsAt || dueDate) : '';
+        const parentEndDate = endsAt || dueDate ? getLocalDateValue(endsAt || dueDate) : '';
+        if (vices.some((vice) => (
+          (parentStartDate && vice.periodStart < parentStartDate)
+          || (parentEndDate && vice.periodEnd > parentEndDate)
+        ))) {
+          newErrors.subTasks = `Perioada fiecărui viciu din „${subTask.title}” trebuie să rămână în intervalul taskului principal.`;
+          break;
+        }
       }
       if (subTask.kind === 'recycle') {
         const trackers = normalizeRecycleProgress(subTask.domainDetails);
         if (trackers.length && trackers.some((item) => !isValidRecycleTracker(item))) {
           newErrors.subTasks = `Completează numele, cantitățile, unitatea și perioada pentru urmărirea din „${subTask.title}”.`;
           break;
+        }
+        const parentStartDate = startsAt || dueDate ? getLocalDateValue(startsAt || dueDate) : '';
+        const parentEndDate = endsAt || dueDate ? getLocalDateValue(endsAt || dueDate) : '';
+        if (trackers.some((tracker) => (
+          (parentStartDate && tracker.periodStart < parentStartDate)
+          || (parentEndDate && tracker.periodEnd > parentEndDate)
+        ))) {
+          newErrors.subTasks = `Perioada fiecărei reciclări din „${subTask.title}” trebuie să rămână în intervalul taskului principal.`;
+          break;
+        }
+      }
+      if (subTask.kind === 'proposal') {
+        const proposal = normalizeProposal(subTask.domainDetails);
+        if (proposal.periodStart && proposal.periodEnd) {
+          const parentStartDate = startsAt || dueDate ? getLocalDateValue(startsAt || dueDate) : '';
+          const parentEndDate = endsAt || dueDate ? getLocalDateValue(endsAt || dueDate) : '';
+          if (
+            (parentStartDate && proposal.periodStart < parentStartDate)
+            || (parentEndDate && proposal.periodEnd > parentEndDate)
+          ) {
+            newErrors.subTasks = `Perioada propunerii din „${subTask.title}” trebuie să rămână în intervalul taskului principal.`;
+            break;
+          }
         }
       }
     }
@@ -1031,7 +1077,7 @@ export default function AddTaskScreen({ navigation, route }) {
     setSaveError('');
   };
 
-  const saveSubTaskEdit = () => {
+  const saveSubTaskEdit = async () => {
     const title = editingSubTaskTitle.trim();
     if (title.length < 2) {
       setSaveError('Titlul subtaskului trebuie să aibă cel puțin 2 caractere.');
@@ -1110,6 +1156,40 @@ export default function AddTaskScreen({ navigation, route }) {
       }
       if (!medicationPlans.every(isValidMedicationPlan)) {
         setSaveError('Completează pentru fiecare medicament numele, cantitatea și unitatea, orele zilnice și perioada de administrare.');
+        return;
+      }
+      const parentStartDate = startsAt || dueDate ? getLocalDateValue(startsAt || dueDate) : '';
+      const parentEndDate = endsAt || dueDate ? getLocalDateValue(endsAt || dueDate) : '';
+      if (medicationPlans.some((medication) => (
+        (parentStartDate && medication.startDate < parentStartDate)
+        || (parentEndDate && medication.endDate > parentEndDate)
+      ))) {
+        setSaveError('Perioada medicamentelor trebuie să rămână în intervalul taskului principal.');
+        return;
+      }
+    }
+    const parentStartDate = startsAt || dueDate ? getLocalDateValue(startsAt || dueDate) : '';
+    const parentEndDate = endsAt || dueDate ? getLocalDateValue(endsAt || dueDate) : '';
+    const editingTrackers = editingSubTaskKind === 'vice'
+      ? normalizeVices(editingSubTaskDomainDetails)
+      : editingSubTaskKind === 'recycle'
+        ? normalizeRecycleProgress(editingSubTaskDomainDetails)
+        : [];
+    if (editingTrackers.some((tracker) => (
+      (parentStartDate && tracker.periodStart < parentStartDate)
+      || (parentEndDate && tracker.periodEnd > parentEndDate)
+    ))) {
+      setSaveError('Perioada Vici/Reciclare trebuie să rămână în intervalul taskului principal.');
+      return;
+    }
+    if (editingSubTaskKind === 'proposal') {
+      const proposal = normalizeProposal(editingSubTaskDomainDetails);
+      if (proposal.periodStart && proposal.periodEnd
+        && (
+          (parentStartDate && proposal.periodStart < parentStartDate)
+          || (parentEndDate && proposal.periodEnd > parentEndDate)
+        )) {
+        setSaveError('Perioada propunerii trebuie să rămână în intervalul taskului principal.');
         return;
       }
     }
@@ -1318,6 +1398,34 @@ export default function AddTaskScreen({ navigation, route }) {
         giftStore: gifts.map((gift) => gift.store).filter(Boolean).join(', ') || subTaskDomainDetails.giftStore || '',
         giftPrice: gifts.reduce((total, gift) => total + (gift.plannedPrice || 0), 0),
       };
+    }
+    const overlapCandidates = [
+      ...subTasks.filter((item) => typeof item !== 'string'),
+      ...(tasks || []).filter((task) => task.id !== existingTask?.id)
+        .flatMap((task) => (task.subTasks || []).filter((item) => typeof item !== 'string')),
+    ].filter((item) => item.id !== editingSubTaskId && item.startsAt && item.endsAt);
+    const overlappingSubTasks = startDate && endDate
+      ? overlapCandidates.filter((item) => {
+        const otherStart = getTaskDate(item.startsAt);
+        const otherEnd = getTaskDate(item.endsAt);
+        return otherStart && otherEnd && startDate < otherEnd && endDate > otherStart;
+      })
+      : [];
+    if (overlappingSubTasks.length) {
+      const names = [...new Set(overlappingSubTasks.map((item) => `„${item.title}”`))].join(', ');
+      const message = `Intervalul subtaskului se suprapune cu ${names}. Poți continua, dar activitățile se vor desfășura în același timp.`;
+      let confirmed = false;
+      if (Platform.OS === 'web') {
+        confirmed = window.confirm(`⚠️ Suprapunere detectată\n\n${message}`);
+      } else {
+        confirmed = await new Promise((resolve) => {
+          Alert.alert('⚠️ Suprapunere detectată', message, [
+            { text: 'Nu', style: 'cancel', onPress: () => resolve(false) },
+            { text: 'Da, continuă', onPress: () => resolve(true) },
+          ]);
+        });
+      }
+      if (!confirmed) return;
     }
     setSubTasks((current) => {
       const currentItem = current.find((item) =>

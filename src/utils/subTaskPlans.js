@@ -100,6 +100,8 @@ const CATEGORY_DOMAIN_DETAIL_KEYS = {
     'proposalPeriodStart',
     'proposalPeriodEnd',
     'proposalReminderTime',
+    'proposalHistory',
+    'proposalRepeatPromptedForEnd',
   ],
   sanatate: ['location', 'healthExercises', 'vices'],
   masini: ['insuranceName', 'serviceName', 'tiresName', 'fuelName', 'price', 'location'],
@@ -284,6 +286,24 @@ export function normalizeVices(value) {
     : Array.isArray(value)
       ? value
       : [];
+  const normalizeEntries = (entries) => (Array.isArray(entries)
+    ? entries.map((entry) => ({
+      id: entry.id || generateId(),
+      date: entry.date || '',
+      amount: String(entry.amount ?? ''),
+    }))
+    : []);
+  const normalizeCycle = (cycle) => ({
+    id: cycle.id || generateId(),
+    name: cycle.name || '',
+    startAmount: String(cycle.startAmount ?? ''),
+    targetAmount: String(cycle.targetAmount ?? ''),
+    unit: cycle.unit || '',
+    periodStart: cycle.periodStart || '',
+    periodEnd: cycle.periodEnd || '',
+    reminderTime: cycle.reminderTime || '19:00',
+    entries: normalizeEntries(cycle.entries),
+  });
   return list.map((vice) => ({
     id: vice.id || generateId(),
     name: vice.name || '',
@@ -293,13 +313,9 @@ export function normalizeVices(value) {
     periodStart: vice.periodStart || '',
     periodEnd: vice.periodEnd || '',
     reminderTime: vice.reminderTime || '19:00',
-    entries: Array.isArray(vice.entries)
-      ? vice.entries.map((entry) => ({
-        id: entry.id || generateId(),
-        date: entry.date || '',
-        amount: String(entry.amount ?? ''),
-      }))
-      : [],
+    entries: normalizeEntries(vice.entries),
+    history: Array.isArray(vice.history) ? vice.history.map(normalizeCycle) : [],
+    repeatPromptedForEnd: vice.repeatPromptedForEnd || '',
   }));
 }
 
@@ -368,4 +384,44 @@ export function getRecycleCurrentAmount(item) {
 
 export function getRecycleProgressPercent(item) {
   return getViceProgressPercent(item);
+}
+
+// ─── Propuneri (Dezvoltare personală) ────────────────────────────────────────
+// Obiectiv unic („citesc N cărți”), cu o perioadă proprie și istoric de cicluri.
+// Când perioada se încheie și taskul principal mai continuă, ciclul poate fi
+// repetat: progresul se resetează, iar ciclul încheiat se păstrează în `history`.
+export function normalizeProposal(value) {
+  const source = value || {};
+  const normalizeCycle = (cycle) => ({
+    id: cycle.id || generateId(),
+    name: cycle.name || '',
+    target: String(cycle.target ?? ''),
+    progress: String(cycle.progress ?? ''),
+    periodStart: cycle.periodStart || '',
+    periodEnd: cycle.periodEnd || '',
+    reminderTime: cycle.reminderTime || '19:00',
+  });
+  return {
+    name: source.proposalName || '',
+    target: String(source.proposalTarget ?? ''),
+    progress: String(source.proposalProgress ?? ''),
+    periodStart: source.proposalPeriodStart || '',
+    periodEnd: source.proposalPeriodEnd || '',
+    reminderTime: source.proposalReminderTime || '19:00',
+    history: Array.isArray(source.proposalHistory)
+      ? source.proposalHistory.map(normalizeCycle)
+      : [],
+    repeatPromptedForEnd: source.proposalRepeatPromptedForEnd || '',
+  };
+}
+
+export function isValidProposal(proposal) {
+  const target = Number(String(proposal.target).replace(',', '.'));
+  return proposal.name.trim().length >= 2
+    && Number.isFinite(target)
+    && target >= 1
+    && isCalendarDate(proposal.periodStart)
+    && isCalendarDate(proposal.periodEnd)
+    && proposal.periodEnd >= proposal.periodStart
+    && /^([01]\d|2[0-3]):[0-5]\d$/.test(proposal.reminderTime || '');
 }

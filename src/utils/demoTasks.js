@@ -1164,12 +1164,18 @@ export function createDemoSeedTasks() {
   categorySeeds.forEach((category, categoryIndex) => {
     for (let index = 0; index < tasksPerCategory; index += 1) {
       const dayOffset = 30 - index * 8 - (categoryIndex % 3);
+      // Intervale distincte pe zi, ca taskurile din aceeași zi să nu se
+      // suprapună: fiecare categorie din ziua respectivă primește o oră de
+      // start diferită (8, 11, 14, 17). Ocazional două taskuri se suprapun
+      // ~1 oră, pentru a putea observa suprapunerile în calendar.
+      const daySlot = Math.floor(categoryIndex / 3); // 0..3
       const baseDate = new Date(now);
       baseDate.setDate(baseDate.getDate() + dayOffset);
-      baseDate.setHours(8 + (index % 9), (index * 7) % 60, 0, 0);
+      baseDate.setHours(8 + daySlot * 3, 0, 0, 0);
       const startDate = new Date(baseDate);
+      const durationHours = index % 3 === 0 && daySlot === 0 ? 4 : 1 + (index % 2);
       const endDate = new Date(baseDate);
-      endDate.setHours(baseDate.getHours() + 2 + (index % 4));
+      endDate.setHours(baseDate.getHours() + durationHours);
       const isFuture = dayOffset > 0;
       const isPast = dayOffset < 0;
       const completed = isPast && index % 5 !== 0;

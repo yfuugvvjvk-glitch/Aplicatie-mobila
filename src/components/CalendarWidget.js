@@ -4,7 +4,9 @@
  */
 import React, { useState, useMemo } from 'react';
 import {
+  Alert,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -46,6 +48,28 @@ function formatTaskTimeRange(task) {
   return format(startDate);
 }
 
+// Intervalul taskului în minute din zi (ex. 11:21 → 681). Taskurile fără oră
+// întorc null (nu pot fi comparate pe intervale).
+function getTaskIntervalMinutes(task) {
+  const startRaw = task.startsAt || task.dueDate;
+  const start = startRaw ? new Date(startRaw) : null;
+  if (!start || Number.isNaN(start.getTime())) return null;
+  const startMin = start.getHours() * 60 + start.getMinutes();
+  const endRaw = task.endsAt ? new Date(task.endsAt) : null;
+  let endMin = startMin;
+  if (endRaw && !Number.isNaN(endRaw.getTime())) {
+    endMin = endRaw.getHours() * 60 + endRaw.getMinutes();
+    // Task care trece în ziua următoare → îl întindem până la finalul zilei.
+    if (endMin < startMin) endMin = 24 * 60;
+  }
+  return { startMin, endMin };
+}
+
+function formatMinutes(minutes) {
+  const safe = Math.max(0, Math.round(minutes));
+  return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
+}
+
 function getWeekDays(referenceDate) {
   const days = [];
   const dow = referenceDate.getDay(); // 0=Sun
@@ -60,7 +84,7 @@ function getWeekDays(referenceDate) {
 }
 
 export default function CalendarWidget({ visible, onClose, navigation }) {
-  const { tasks, categories } = useTask();
+  const { tasks, categories, deleteTask } = useTask();
   const [weekOffset, setWeekOffset] = useState(0); // 0 = săptămâna curentă
   const [selectedDay, setSelectedDay] = useState(null);
   const [expandedTaskId, setExpandedTaskId] = useState(null);
@@ -85,11 +109,115 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
     return map;
   }, [tasks, weekDays]);
 
-  const selectedDayTasks = selectedDay
-    ? (tasksByDay.get(selectedDay.toDateString()) || [])
-    : [];
+  const selectedDayTasks = useMemo(
+    () => (selectedDay ? (tasksByDay.get(selectedDay.toDateString()) || []) : []),
+    [selectedDay, tasksByDay],
+  );
+
+  // Analiză orară a zilei selectate: ce task-uri se suprapun și ce intervale rămân libere.
+  const dayAnalysis = useMemo(() => {
+    const items = [];
+    selectedDayTasks.forEach((task) => {
+      const interval = getTaskIntervalMinutes(task);
+      if (!interval) return;
+      items.push({ task, ...interval });
+    });
+    items.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+
+    const overlappingIds = new Set();
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        if (items[i].startMin < items[j].endMin && items[j].startMin < items[i].endMin) {
+          overlappingIds.add(items[i].task.id);
+          overlappingIds.add(items[j].task.id);
+        }
+      }
+    }
+
+    // Intervale libere = golurile dintre task-uri, ținând cont de suprapuneri.
+    const free = [];
+    let cursor = null;
+    items.forEach((item) => {
+      if (cursor !== null && item.startMin > cursor) {
+        free.push({ from: cursor, to: item.startMin });
+      }
+      cursor = cursor === null ? item.endMin : Math.max(cursor, item.endMin);
+    });
+
+    return { overlappingIds, free };
+  }, [selectedDayTasks]);
+
+  // Rânduri pe ore (00:00 – 23:00): pentru fiecare oră, taskul/taskurile care
+  // se desfășoară în acel interval, ca să vezi suprapunerile și orele libere.
+  const dayTimeline = useMemo(() => {
+    const withIntervals = selectedDayTasks
+      .map((task) => ({ task, interval: getTaskIntervalMinutes(task) }))
+      .filter((item) => item.interval);
+    const rows = [];
+    for (let hour = 0; hour < 24; hour += 1) {
+      const hourStart = hour * 60;
+      const hourEnd = hourStart + 60;
+      const covering = withIntervals
+        .filter(({ interval }) => {
+          const end = Math.max(interval.endMin, interval.startMin + 1);
+          return interval.startMin < hourEnd && end > hourStart;
+        })
+        .map((item) => item.task);
+      rows.push({ hour, covering });
+    }
+    return rows;
+  }, [selectedDayTasks]);
+
+  const openTask = (taskId) => {
+    if (!taskId) return;
+    onClose();
+    navigation.navigate('Home', { screen: 'TaskDetail', params: { taskId } });
+  };
+
+  // Șterge un task direct din calendar (cu confirmare).
+  const confirmDeleteTask = (task) => {
+    if (!task) return;
+    const runDelete = async () => {
+      try {
+        await deleteTask(task.id);
+      } catch (error) {
+        const message = error.message || 'Task-ul nu a putut fi șters.';
+        if (Platform.OS === 'web') window.alert(message);
+        else Alert.alert('Ștergere eșuată', message);
+      }
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(`Ești sigur că vrei să ștergi "${task.title}"?`)) runDelete();
+      return;
+    }
+    Alert.alert('Șterge task', `Ești sigur că vrei să ștergi "${task.title}"?`, [
+      { text: 'Anulează', style: 'cancel' },
+      { text: 'Șterge', style: 'destructive', onPress: runDelete },
+    ]);
+  };
+
+  // Deschide formularul de task nou pre-populat cu intervalul orar liber ales.
+  const openAddTaskAt = (startMin, endMin) => {
+    if (!selectedDay) return;
+    const start = new Date(selectedDay);
+    start.setHours(0, 0, 0, 0);
+    start.setMinutes(startMin);
+    const end = new Date(selectedDay);
+    end.setHours(0, 0, 0, 0);
+    end.setMinutes(endMin);
+    onClose();
+    navigation.navigate('Home', {
+      screen: 'AddTask',
+      params: { startsAt: start.toISOString(), endsAt: end.toISOString() },
+    });
+  };
 
   const monthLabel = `${MONTH_NAMES[weekDays[0].getMonth()]} ${weekDays[0].getFullYear()}`;
+
+  // Ora curentă (pentru evidențierea rândului „acum" în timeline).
+  const nowDate = new Date();
+  const nowHour = nowDate.getHours();
+  const isSelectedToday = selectedDay ? isSameDay(selectedDay, nowDate) : false;
 
   return (
     <Modal
@@ -105,7 +233,11 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
       >
         <TouchableOpacity
           activeOpacity={1}
-          style={[styles.card, expanded && styles.cardExpanded]}
+          style={[
+            styles.card,
+            expanded && styles.cardExpanded,
+            expanded && selectedDay && styles.cardExpandedFill,
+          ]}
           onPress={() => {}} // previne închiderea la click în interior
         >
           {/* Header */}
@@ -198,7 +330,7 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
 
           {/* Task-urile zilei selectate */}
           {selectedDay && (
-            <View style={styles.dayTasksSection}>
+            <View style={[styles.dayTasksSection, expanded && styles.dayTasksSectionExpanded]}>
               <Text style={styles.dayTasksTitle}>
                 {selectedDay.toLocaleDateString('ro-RO', {
                   weekday: 'long', day: 'numeric', month: 'long',
@@ -206,64 +338,184 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
                 {' '}({selectedDayTasks.length} task-uri)
               </Text>
 
+              {dayAnalysis.overlappingIds.size > 0 && (
+                <View style={styles.overlapNotice}>
+                  <Text style={styles.overlapNoticeText}>
+                    ⚠️ Suprapunere: {selectedDayTasks
+                      .filter((t) => dayAnalysis.overlappingIds.has(t.id))
+                      .map((t) => t.title)
+                      .join(', ')}
+                  </Text>
+                </View>
+              )}
+              {dayAnalysis.free.length > 0 && (
+                <View style={styles.freeNotice}>
+                  <Text style={styles.freeNoticeText}>
+                    🕐 Perioade libere: {dayAnalysis.free
+                      .map((gap) => `${formatMinutes(gap.from)} – ${formatMinutes(gap.to)}`)
+                      .join(' · ')}
+                  </Text>
+                </View>
+              )}
+
               <ScrollView
                 style={[styles.dayTasksList, expanded && styles.dayTasksListExpanded]}
-                showsVerticalScrollIndicator={false}
+                showsVerticalScrollIndicator
+                persistentScrollbar
               >
-                {selectedDayTasks.length === 0 ? (
-                  <Text style={styles.noTasksText}>Niciun task în această zi.</Text>
+                {expanded ? (
+                  dayTimeline.map(({ hour, covering }) => {
+                    const isNow = isSelectedToday && hour === nowHour;
+                    return (
+                    <View key={hour} style={[styles.timelineRow, isNow && styles.timelineRowNow]}>
+                      <Text style={[styles.timelineHour, isNow && styles.timelineHourNow]}>
+                        {String(hour).padStart(2, '0')}:00
+                      </Text>
+                      <View style={styles.timelineSlot}>
+                        {isNow && <Text style={styles.timelineNowTag}>acum</Text>}
+                        {covering.length === 0 ? (
+                          <TouchableOpacity
+                            style={styles.timelineFreeBtn}
+                            onPress={() => openAddTaskAt(hour * 60, (hour + 1) * 60)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Adaugă un task nou la ora ${String(hour).padStart(2, '0')}:00`}
+                          >
+                            <Text style={styles.timelineFree}>➕ liber · adaugă</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          covering.map((task) => {
+                            const cat = categories.find((c) => c.id === task.categoryId);
+                            const isOverlapping = dayAnalysis.overlappingIds.has(task.id);
+                            return (
+                              <View
+                                key={task.id}
+                                style={[
+                                  styles.timelineChip,
+                                  isOverlapping && styles.timelineChipOverlap,
+                                ]}
+                              >
+                                <TouchableOpacity
+                                  style={styles.timelineChipMain}
+                                  onPress={() => openTask(task.id)}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Deschide taskul ${task.title}`}
+                                >
+                                  <Text style={styles.timelineChipTitle} numberOfLines={1}>
+                                    {task.completed ? '✅ ' : ''}{task.title}
+                                  </Text>
+                                  {cat && (
+                                    <Text
+                                      style={[styles.timelineChipCat, { color: cat.color }]}
+                                      numberOfLines={1}
+                                    >
+                                      {cat.icon} {cat.name}
+                                    </Text>
+                                  )}
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={styles.timelineChipDelete}
+                                  onPress={() => confirmDeleteTask(task)}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Șterge taskul ${task.title}`}
+                                >
+                                  <Text style={styles.timelineChipDeleteText}>✕</Text>
+                                </TouchableOpacity>
+                              </View>
+                            );
+                          })
+                        )}
+                      </View>
+                    </View>
+                    );
+                  })
+                ) : selectedDayTasks.length === 0 ? (
+                  <View style={styles.emptyDay}>
+                    <Text style={styles.noTasksText}>Niciun task în această zi.</Text>
+                    <TouchableOpacity
+                      style={styles.addDayTaskBtn}
+                      onPress={() => openAddTaskAt(9 * 60, 10 * 60)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Adaugă un task nou"
+                    >
+                      <Text style={styles.addDayTaskBtnText}>➕ Adaugă task</Text>
+                    </TouchableOpacity>
+                  </View>
                 ) : (
                   selectedDayTasks.map((task) => {
                     const cat = categories.find((c) => c.id === task.categoryId);
                     const isExpanded = expandedTaskId === task.id;
+                    const isOverlapping = dayAnalysis.overlappingIds.has(task.id);
                     const subTasks = (task.subTasks || []).filter(
                       (st) => typeof st !== 'string' || st
                     );
                     const timeRange = formatTaskTimeRange(task);
 
                     return (
-                      <View key={task.id} style={styles.dayTask}>
-                        <TouchableOpacity
-                          style={styles.dayTaskHeader}
-                          onPress={() => setExpandedTaskId(isExpanded ? null : task.id)}
-                        >
-                          <View style={[
-                            styles.dayTaskPriority,
-                            {
-                              backgroundColor:
-                                task.priority === 'high' ? '#E74C3C' :
-                                task.priority === 'medium' ? '#F5A623' : '#27AE60',
-                            },
-                          ]} />
-                          <View style={styles.dayTaskInfo}>
-                            <Text style={[
-                              styles.dayTaskTitle,
-                              task.completed && styles.dayTaskTitleDone,
-                            ]} numberOfLines={1}>
-                              {task.title}
-                            </Text>
-                            {cat && (
-                              <Text style={[styles.dayTaskCat, { color: cat.color }]}>
-                                {cat.icon} {cat.name}
+                      <View
+                        key={task.id}
+                        style={[styles.dayTask, isOverlapping && styles.dayTaskOverlap]}
+                      >
+                        <View style={styles.dayTaskHeader}>
+                          <TouchableOpacity
+                            style={styles.dayTaskMain}
+                            onPress={() => openTask(task.id)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Deschide taskul ${task.title}`}
+                          >
+                            <View style={[
+                              styles.dayTaskPriority,
+                              {
+                                backgroundColor:
+                                  task.priority === 'high' ? '#E74C3C' :
+                                  task.priority === 'medium' ? '#F5A623' : '#27AE60',
+                              },
+                            ]} />
+                            <View style={styles.dayTaskInfo}>
+                              <Text style={[
+                                styles.dayTaskTitle,
+                                task.completed && styles.dayTaskTitleDone,
+                              ]} numberOfLines={1}>
+                                {task.title}
                               </Text>
-                            )}
-                          </View>
-                          <View style={styles.dayTaskRight}>
-                            {timeRange ? (
-                              <Text style={styles.dayTaskTime}>{timeRange}</Text>
-                            ) : null}
-                            <View style={styles.dayTaskStatusRow}>
+                              {cat && (
+                                <Text style={[styles.dayTaskCat, { color: cat.color }]}>
+                                  {cat.icon} {cat.name}
+                                </Text>
+                              )}
+                              {isOverlapping && (
+                                <Text style={styles.dayTaskOverlapTag}>⚠️ Suprapunere</Text>
+                              )}
+                            </View>
+                            <View style={styles.dayTaskRight}>
+                              {timeRange ? (
+                                <Text style={styles.dayTaskTime}>{timeRange}</Text>
+                              ) : null}
                               <Text style={styles.dayTaskStatus}>
                                 {task.completed ? '✅' : '⏳'}
                               </Text>
-                              {subTasks.length > 0 && (
-                                <Text style={styles.dayTaskExpand}>
-                                  {isExpanded ? '▼' : '▶'}
-                                </Text>
-                              )}
                             </View>
-                          </View>
-                        </TouchableOpacity>
+                          </TouchableOpacity>
+                          {subTasks.length > 0 && (
+                            <TouchableOpacity
+                              style={styles.dayTaskChevron}
+                              onPress={() => setExpandedTaskId(isExpanded ? null : task.id)}
+                              accessibilityRole="button"
+                              accessibilityLabel="Arată subtask-urile"
+                            >
+                              <Text style={styles.dayTaskExpand}>
+                                {isExpanded ? '▼' : '▶'}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                          <TouchableOpacity
+                            style={styles.dayTaskDelete}
+                            onPress={() => confirmDeleteTask(task)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Șterge taskul ${task.title}`}
+                          >
+                            <Text style={styles.dayTaskDeleteText}>🗑</Text>
+                          </TouchableOpacity>
+                        </View>
 
                         {/* Subtask-uri */}
                         {isExpanded && subTasks.length > 0 && (
@@ -293,13 +545,7 @@ export default function CalendarWidget({ visible, onClose, navigation }) {
                         {isExpanded && (
                           <TouchableOpacity
                             style={styles.openTaskBtn}
-                            onPress={() => {
-                              onClose();
-                              navigation.navigate('Home', {
-                                screen: 'TaskDetail',
-                                params: { taskId: task.id },
-                              });
-                            }}
+                            onPress={() => openTask(task.id)}
                           >
                             <Text style={styles.openTaskBtnText}>🔗 Deschide task</Text>
                           </TouchableOpacity>
@@ -351,6 +597,9 @@ const styles = StyleSheet.create({
     maxHeight: '92%',
     padding: 24,
   },
+  // Când e o zi selectată, fereastra ocupă tot spațiul disponibil, iar lista
+  // de taskuri se derulează în interior (nu mai iese din fereastră).
+  cardExpandedFill: { height: '92%', maxHeight: '92%' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -388,22 +637,47 @@ const styles = StyleSheet.create({
   todayBtnText: { fontSize: 12, color: '#4A6CF7', fontWeight: '700' },
 
   dayTasksSection: { borderTopWidth: 1, borderTopColor: '#F0F4FF', paddingTop: 10 },
+  dayTasksSectionExpanded: { flex: 1 },
   dayTasksTitle: { fontSize: 13, fontWeight: '700', color: '#2C3E6B', marginBottom: 8 },
   dayTasksList: { maxHeight: 220 },
-  dayTasksListExpanded: { maxHeight: 460 },
+  dayTasksListExpanded: { flex: 1, paddingRight: 10 },
   noTasksText: { fontSize: 13, color: '#9BA8C0', textAlign: 'center', paddingVertical: 16 },
+  emptyDay: { alignItems: 'center', paddingVertical: 8 },
+  addDayTaskBtn: {
+    marginTop: 4,
+    backgroundColor: '#4A6CF7',
+    borderRadius: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  addDayTaskBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+
+  overlapNotice: {
+    backgroundColor: '#FDECEA', borderRadius: 8, paddingVertical: 7,
+    paddingHorizontal: 10, marginBottom: 6,
+  },
+  overlapNoticeText: { fontSize: 12, color: '#C0392B', fontWeight: '700' },
+  freeNotice: {
+    backgroundColor: '#EAF7F0', borderRadius: 8, paddingVertical: 7,
+    paddingHorizontal: 10, marginBottom: 8,
+  },
+  freeNoticeText: { fontSize: 12, color: '#1E7A4B', fontWeight: '700' },
 
   dayTask: {
     backgroundColor: '#F8FAFF', borderRadius: 10, marginBottom: 6, overflow: 'hidden',
   },
+  dayTaskOverlap: { borderWidth: 1, borderColor: '#E74C3C' },
   dayTaskHeader: {
-    flexDirection: 'row', alignItems: 'center', padding: 10, gap: 8,
+    flexDirection: 'row', alignItems: 'center', padding: 10, gap: 4,
   },
+  dayTaskMain: { flexDirection: 'row', alignItems: 'center', flex: 1, gap: 8 },
+  dayTaskChevron: { paddingHorizontal: 8, paddingVertical: 4 },
   dayTaskPriority: { width: 4, height: 36, borderRadius: 2 },
   dayTaskInfo: { flex: 1 },
   dayTaskTitle: { fontSize: 13, fontWeight: '700', color: '#2C3E6B' },
   dayTaskTitleDone: { textDecorationLine: 'line-through', color: '#9BA8C0' },
   dayTaskCat: { fontSize: 11, marginTop: 2 },
+  dayTaskOverlapTag: { fontSize: 10, color: '#C0392B', fontWeight: '700', marginTop: 2 },
   dayTaskRight: { alignItems: 'flex-end', gap: 2 },
   dayTaskTime: { fontSize: 11, color: '#4A6CF7', fontWeight: '700' },
   dayTaskStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
@@ -421,4 +695,47 @@ const styles = StyleSheet.create({
     borderRadius: 8, paddingVertical: 7, alignItems: 'center',
   },
   openTaskBtnText: { fontSize: 12, color: '#4A6CF7', fontWeight: '700' },
+
+  // Timeline pe ore (00:00 – 23:00)
+  timelineRow: {
+    flexDirection: 'row', alignItems: 'flex-start',
+    borderTopWidth: 1, borderTopColor: '#F0F4FF',
+    paddingVertical: 4, gap: 8,
+  },
+  timelineHour: {
+    width: 46, fontSize: 11, fontWeight: '700', color: '#9BA8C0',
+    paddingTop: 3,
+  },
+  timelineRowNow: {
+    backgroundColor: '#EEF3FF', borderTopColor: '#C7D6FF',
+    marginHorizontal: -8, paddingHorizontal: 8, borderRadius: 8,
+  },
+  timelineHourNow: { color: '#4A6CF7' },
+  timelineNowTag: {
+    fontSize: 10, fontWeight: '800', color: '#FFFFFF',
+    backgroundColor: '#4A6CF7', borderRadius: 6,
+    paddingHorizontal: 6, paddingVertical: 2, overflow: 'hidden',
+  },
+  timelineSlot: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 4, minHeight: 22 },
+  timelineFree: { fontSize: 11, color: '#9BA8C0', fontStyle: 'italic' },
+  timelineFreeBtn: {
+    borderWidth: 1, borderColor: '#D9E2F5', borderStyle: 'dashed',
+    borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3,
+  },
+  timelineChip: {
+    backgroundColor: '#E8EDFF', borderRadius: 8,
+    paddingHorizontal: 8, paddingVertical: 4, maxWidth: 260,
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+  },
+  timelineChipOverlap: {
+    backgroundColor: '#FDECEA', borderWidth: 1, borderColor: '#E74C3C',
+  },
+  timelineChipMain: { flexShrink: 1 },
+  timelineChipDelete: { paddingHorizontal: 2, paddingVertical: 2 },
+  timelineChipDeleteText: { fontSize: 11, color: '#C0392B', fontWeight: '800' },
+  timelineChipTitle: { fontSize: 11, fontWeight: '700', color: '#2C3E6B' },
+  timelineChipCat: { fontSize: 10, marginTop: 1 },
+
+  dayTaskDelete: { paddingHorizontal: 8, paddingVertical: 4 },
+  dayTaskDeleteText: { fontSize: 14 },
 });

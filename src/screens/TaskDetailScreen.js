@@ -208,7 +208,10 @@ function DailyProgressList({ icon, taskId, subTask, trackers, onRecord, getCurre
       {trackers.map((tracker) => {
         const percent = getPercent(tracker);
         const current = getCurrent(tracker);
-        const entries = [...(tracker.entries || [])]
+        const entries = [
+          ...(tracker.history || []).flatMap((cycle) => cycle.entries || []),
+          ...(tracker.entries || []),
+        ]
           .sort((a, b) => String(a.date).localeCompare(String(b.date)));
         const maxAmount = Math.max(
           ...entries.map((entry) => Number(entry.amount) || 0),
@@ -227,6 +230,13 @@ function DailyProgressList({ icon, taskId, subTask, trackers, onRecord, getCurre
               Curent: {current !== null ? `${current} ${tracker.unit}` : 'încă neînregistrat'}
               {percent !== null ? ` · progres ${percent}%` : ''}
             </Text>
+            {tracker.history?.length ? (
+              <Text style={styles.description}>
+                Cicluri arhivate: {tracker.history.map((cycle) =>
+                  `${cycle.periodStart} – ${cycle.periodEnd}`
+                ).join(' · ')}
+              </Text>
+            ) : null}
             {percent !== null ? (
               <View style={styles.viceBarBg}>
                 <View style={[styles.viceBarFill, { width: `${percent}%` }]} />

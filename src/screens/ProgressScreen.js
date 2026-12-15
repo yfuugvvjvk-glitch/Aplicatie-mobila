@@ -172,15 +172,18 @@ function getDailyEntries(occurrence) {
     ...normalizeRecycleProgress(occurrence?.domainDetails).map((tracker) => ({ ...tracker, icon: '♻️' })),
   ];
   trackers.forEach((tracker) => {
-    (tracker.entries || []).forEach((entry) => {
-      const amount = Number(String(entry.amount).replace(',', '.'));
-      if (!entry.date || !Number.isFinite(amount)) return;
-      result.push({
-        date: entry.date,
-        amount,
-        name: tracker.name,
-        unit: tracker.unit,
-        icon: tracker.icon,
+    const cycles = [...(tracker.history || []), tracker];
+    cycles.forEach((cycle) => {
+      (cycle.entries || []).forEach((entry) => {
+        const amount = Number(String(entry.amount).replace(',', '.'));
+        if (!entry.date || !Number.isFinite(amount)) return;
+        result.push({
+          date: entry.date,
+          amount,
+          name: cycle.name || tracker.name,
+          unit: cycle.unit || tracker.unit,
+          icon: tracker.icon,
+        });
       });
     });
   });

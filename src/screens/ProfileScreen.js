@@ -23,7 +23,7 @@ import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
-import { buildTaskHtml, buildTaskCsv, buildTaskJson, downloadTaskPdf, downloadTextFile } from "../utils/exportData";
+import { buildTaskHtml, buildTaskCsv, buildTaskExcel, buildTaskJson, downloadTaskPdf, downloadTextFile } from "../utils/exportData";
 import { DEMO_TEST_ACCOUNTS, DEMO_TEST_PASSWORD } from "../utils/demoAccounts";
 
 const DEMO_ROLE_LABELS = {
@@ -440,6 +440,12 @@ export default function ProfileScreen({ navigation }) {
           'taskmanager-taskuri.json',
           buildTaskJson(enrichedTasks, categories),
           'application/json',
+        );
+      } else if (format === 'xls') {
+        await downloadTextFile(
+          'taskmanager-raport.xls',
+          buildTaskExcel(enrichedTasks, 'Raport task-uri TaskManager', categories),
+          'application/vnd.ms-excel',
         );
       } else if (format === 'csv') {
         await downloadTextFile(
@@ -1158,7 +1164,8 @@ export default function ProfileScreen({ navigation }) {
           {[
             ['pdf', '📄 PDF'],
             ['word', '📝 Word'],
-            ['csv', '📊 Excel/CSV'],
+            ['xls', '📊 Excel'],
+            ['csv', '📋 CSV'],
             ['json', '🧾 JSON'],
           ].map(([format, label]) => (
             <TouchableOpacity

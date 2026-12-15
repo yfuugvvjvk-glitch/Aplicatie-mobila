@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useReducer, u
 import {
   AppState,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -52,8 +53,11 @@ import {
   getVisibleSubTaskDomainDetails,
   getVisibleSubTaskPlanMetrics,
   getCoursesTotalCost,
+  isValidVice,
+  isValidProposal,
   normalizeVices,
   normalizeRecycleProgress,
+  normalizeProposal,
 } from '../utils/subTaskPlans';
 import {
   formatMedicationDose,
@@ -150,7 +154,7 @@ function mergeDemoSeedItems(currentItems, seededItems, getKey) {
   return mergedItems;
 }
 
-const DEMO_DATA_VERSION = 23;
+const DEMO_DATA_VERSION = 24;
 const DEMO_MESSAGE_TARGET = 100;
 
 function mergeDefaultCategories(currentCategories) {
@@ -590,10 +594,29 @@ const mapUser = (user) => ({
   createdAt: user.created_at,
 });
 
+function toLocalCalendarDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (part) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function addCalendarDays(value, amount) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return '';
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  date.setDate(date.getDate() + amount);
+  return toLocalCalendarDate(date);
+}
+
 export const TaskProvider = ({ children }) => {
   const [state, dispatch] = useReducer(taskReducer, initialState);
   const [completionReview, setCompletionReview] = useState(null);
+  const [repeatCyclePrompt, setRepeatCyclePrompt] = useState(null);
   const [recurrenceCheck, setRecurrenceCheck] = useState(0);
+  const [repeatCycleCheck, setRepeatCycleCheck] = useState(0);
+  const repeatCycleLocksRef = useRef(new Set());
   const currentUserId = state.user?.id;
   const currentUserIdRef = useRef(currentUserId);
   const supportSessionRef = useRef(state.supportSession);
@@ -945,6 +968,7 @@ export const TaskProvider = ({ children }) => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         setRecurrenceCheck((value) => value + 1);
+        setRepeatCycleCheck((value) => value + 1);
         if (currentUserId) refreshData(currentUserId);
         if (!supportSessionRef.current) {
           refreshTaskNotifications(state.tasks).catch((error) =>
@@ -1120,6 +1144,301 @@ export const TaskProvider = ({ children }) => {
       type: ACTIONS.UPDATE_TASK,
       payload: task,
     });
+  };
+
+  useEffect(() => {
+    if (
+      !currentUserId
+      || state.loading
+      || completionReview
+      || repeatCyclePrompt
+    ) return undefined;
+
+    const today = toLocalCalendarDate(new Date());
+    let nextMidnightTimer = null;
+    let promptOpened = false;
+    for (const task of state.tasks) {
+      if (task.completed) continue;
+      const parentEndDate = toLocalCalendarDate(task.endsAt || task.dueDate);
+      if (!parentEndDate || parentEndDate < today) continue;
+      for (const subTask of task.subTasks || []) {
+        if (typeof subTask === 'string') continue;
+        if (subTask.kind === 'proposal') {
+          const proposal = normalizeProposal(subTask.domainDetails);
+          if (!proposal.periodEnd || proposal.periodEnd >= today) continue;
+          const proposalNextDay = addCalendarDays(proposal.periodEnd, 1);
+          if (!proposalNextDay) continue;
+          const proposalNextStart = proposalNextDay < today ? today : proposalNextDay;
+          if (!proposalNextStart || proposalNextStart > parentEndDate
+            || proposal.repeatPromptedForEnd === proposal.periodEnd) continue;
+          const proposalLockKey = `${task.id}:${subTask.id}:proposal:${proposal.periodEnd}`;
+          if (repeatCycleLocksRef.current.has(proposalLockKey)) continue;
+          repeatCycleLocksRef.current.add(proposalLockKey);
+          setRepeatCyclePrompt({
+            taskId: task.id,
+            taskTitle: task.title,
+            subTaskId: subTask.id,
+            subTaskTitle: subTask.title,
+            trackerId: 'proposal',
+            kind: 'proposal',
+            periodEnd: proposal.periodEnd,
+            nextStart: proposalNextStart,
+            parentEndDate,
+            phase: 'choice',
+            draft: {
+              name: proposal.name,
+              target: proposal.target,
+              reminderTime: proposal.reminderTime,
+            },
+            error: '',
+          });
+          promptOpened = true;
+        }
+        if (promptOpened) break;
+        if (!['vice', 'recycle'].includes(subTask.kind)) continue;
+        const trackers = subTask.kind === 'vice'
+          ? normalizeVices(subTask.domainDetails)
+          : normalizeRecycleProgress(subTask.domainDetails);
+        for (const tracker of trackers) {
+          if (!tracker.periodEnd || tracker.periodEnd >= today) continue;
+          const firstAvailableDate = addCalendarDays(tracker.periodEnd, 1);
+          if (!firstAvailableDate) continue;
+          const nextStart = firstAvailableDate < today ? today : firstAvailableDate;
+          if (!nextStart || nextStart > parentEndDate
+            || tracker.repeatPromptedForEnd === tracker.periodEnd) continue;
+          const lockKey = `${task.id}:${subTask.id}:${tracker.id}:${tracker.periodEnd}`;
+          if (repeatCycleLocksRef.current.has(lockKey)) continue;
+          repeatCycleLocksRef.current.add(lockKey);
+          setRepeatCyclePrompt({
+            taskId: task.id,
+            taskTitle: task.title,
+            subTaskId: subTask.id,
+            subTaskTitle: subTask.title,
+            trackerId: tracker.id,
+            kind: subTask.kind,
+            periodEnd: tracker.periodEnd,
+            nextStart,
+            parentEndDate,
+            phase: 'choice',
+            draft: {
+              name: tracker.name,
+              startAmount: tracker.startAmount,
+              targetAmount: tracker.targetAmount,
+              unit: tracker.unit,
+                reminderTime: tracker.reminderTime,
+            },
+            error: '',
+          });
+          promptOpened = true;
+          break;
+        }
+        if (promptOpened) break;
+      }
+      if (promptOpened) break;
+    }
+
+    const now = new Date();
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    nextMidnightTimer = setTimeout(
+      () => setRepeatCycleCheck((value) => value + 1),
+      Math.max(1000, nextMidnight.getTime() - now.getTime()),
+    );
+    return () => {
+      if (nextMidnightTimer) clearTimeout(nextMidnightTimer);
+    };
+  }, [
+    currentUserId,
+    state.loading,
+    state.tasks,
+    completionReview,
+    repeatCyclePrompt,
+    repeatCycleCheck,
+  ]);
+
+  const finishRepeatCyclePrompt = async (repeat, draft = null) => {
+    if (!repeatCyclePrompt) return;
+    const prompt = repeatCyclePrompt;
+    const task = state.tasks.find((item) => item.id === prompt.taskId);
+    const subTask = task?.subTasks?.find((item) =>
+      typeof item !== 'string' && item.id === prompt.subTaskId,
+    );
+    if (!task || !subTask) {
+      setRepeatCyclePrompt(null);
+      return;
+    }
+
+    if (prompt.kind === 'proposal') {
+      const proposal = normalizeProposal(subTask.domainDetails);
+      if (proposal.periodEnd !== prompt.periodEnd) {
+        setRepeatCyclePrompt(null);
+        return;
+      }
+      let updatedDetails;
+      if (repeat) {
+        const parentEndDate = toLocalCalendarDate(task.endsAt || task.dueDate);
+        const today = toLocalCalendarDate(new Date());
+        const firstAvailableDate = addCalendarDays(proposal.periodEnd, 1);
+        if (!firstAvailableDate) {
+          setRepeatCyclePrompt((current) => ({
+            ...current,
+            error: 'Data de sfârșit a ciclului nu este validă.',
+          }));
+          return;
+        }
+        const nextStart = firstAvailableDate < today ? today : firstAvailableDate;
+        if (!nextStart || nextStart > parentEndDate || parentEndDate < today) {
+          setRepeatCyclePrompt((current) => ({
+            ...current,
+            error: 'Taskul nu mai are zile disponibile pentru un ciclu nou.',
+          }));
+          return;
+        }
+        const nextProposal = {
+          name: draft?.name ?? proposal.name,
+          target: String(draft?.target ?? proposal.target),
+          reminderTime: draft?.reminderTime ?? proposal.reminderTime,
+          periodStart: nextStart,
+          periodEnd: parentEndDate,
+        };
+        if (!isValidProposal(nextProposal)) {
+          setRepeatCyclePrompt((current) => ({
+            ...current,
+            phase: 'edit',
+            error: 'Verifică numele, ținta și ora reminderului înainte de a porni noul ciclu.',
+          }));
+          return;
+        }
+        updatedDetails = {
+          ...subTask.domainDetails,
+          proposalName: nextProposal.name,
+          proposalTarget: nextProposal.target,
+          proposalProgress: 0,
+          proposalPeriodStart: nextStart,
+          proposalPeriodEnd: parentEndDate,
+          proposalReminderTime: nextProposal.reminderTime,
+          proposalHistory: [
+            ...(proposal.history || []),
+            {
+              id: generateId(),
+              name: proposal.name,
+              target: proposal.target,
+              progress: proposal.progress,
+              periodStart: proposal.periodStart,
+              periodEnd: proposal.periodEnd,
+              reminderTime: proposal.reminderTime,
+            },
+          ],
+          proposalRepeatPromptedForEnd: '',
+        };
+      } else {
+        updatedDetails = {
+          ...subTask.domainDetails,
+          proposalRepeatPromptedForEnd: proposal.periodEnd,
+        };
+      }
+      const subTasks = task.subTasks.map((item) => {
+        if (typeof item === 'string' || item.id !== subTask.id) return item;
+        return { ...item, domainDetails: updatedDetails };
+      });
+      try {
+        await updateTask({ ...task, subTasks });
+        setRepeatCyclePrompt(null);
+      } catch (error) {
+        setRepeatCyclePrompt((current) => ({
+          ...current,
+          error: error.message || 'Modificarea ciclului nu a putut fi salvată.',
+        }));
+      }
+      return;
+    }
+
+    const field = prompt.kind === 'vice' ? 'vices' : 'recycleProgress';
+    const trackers = prompt.kind === 'vice'
+      ? normalizeVices(subTask.domainDetails)
+      : normalizeRecycleProgress(subTask.domainDetails);
+    const tracker = trackers.find((item) => item.id === prompt.trackerId);
+    if (!tracker || tracker.periodEnd !== prompt.periodEnd) {
+      setRepeatCyclePrompt(null);
+      return;
+    }
+
+    let updatedTrackers;
+    if (repeat) {
+      const parentEndDate = toLocalCalendarDate(task.endsAt || task.dueDate);
+      const today = toLocalCalendarDate(new Date());
+      const firstAvailableDate = addCalendarDays(tracker.periodEnd, 1);
+      if (!firstAvailableDate) {
+        setRepeatCyclePrompt((current) => ({
+          ...current,
+          error: 'Data de sfârșit a ciclului nu este validă.',
+        }));
+        return;
+      }
+      const nextStart = firstAvailableDate < today ? today : firstAvailableDate;
+      if (!nextStart || nextStart > parentEndDate || parentEndDate < today) {
+        setRepeatCyclePrompt((current) => ({
+          ...current,
+          error: 'Taskul nu mai are zile disponibile pentru un ciclu nou.',
+        }));
+        return;
+      }
+      const nextTracker = {
+        ...tracker,
+        ...(draft || {}),
+        periodStart: nextStart,
+        periodEnd: parentEndDate,
+        entries: [],
+        history: [
+          ...(tracker.history || []),
+          {
+            id: generateId(),
+            name: tracker.name,
+            startAmount: tracker.startAmount,
+            targetAmount: tracker.targetAmount,
+            unit: tracker.unit,
+            periodStart: tracker.periodStart,
+            periodEnd: tracker.periodEnd,
+            reminderTime: tracker.reminderTime,
+            entries: tracker.entries || [],
+          },
+        ],
+        repeatPromptedForEnd: '',
+      };
+      if (!isValidVice(nextTracker)) {
+        setRepeatCyclePrompt((current) => ({
+          ...current,
+          phase: 'edit',
+          error: 'Verifică numele, cantitățile și unitatea înainte de a porni noul ciclu.',
+        }));
+        return;
+      }
+      updatedTrackers = trackers.map((item) =>
+        item.id === tracker.id ? nextTracker : item
+      );
+    } else {
+      updatedTrackers = trackers.map((item) =>
+        item.id === tracker.id
+          ? { ...item, repeatPromptedForEnd: tracker.periodEnd }
+          : item
+      );
+    }
+
+    const subTasks = task.subTasks.map((item) => {
+      if (typeof item === 'string' || item.id !== subTask.id) return item;
+      return {
+        ...item,
+        domainDetails: { ...item.domainDetails, [field]: updatedTrackers },
+      };
+    });
+    try {
+      await updateTask({ ...task, subTasks });
+      setRepeatCyclePrompt(null);
+    } catch (error) {
+      setRepeatCyclePrompt((current) => ({
+        ...current,
+        error: error.message || 'Modificarea ciclului nu a putut fi salvată.',
+      }));
+    }
   };
 
   // La editarea unui task dintr-o serie ciclică, modificările se aplică seriei
@@ -3528,6 +3847,195 @@ export const TaskProvider = ({ children }) => {
                   {completionReview?.finalizeAfterReview ? 'Anulează finalizarea taskului' : 'Anulează'}
                 </Text>
               </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={!!repeatCyclePrompt}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {}}
+      >
+        <View style={completionStyles.overlay}>
+          <View style={completionStyles.card}>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={completionStyles.eyebrow}>CICLU ÎNCHEIAT</Text>
+              <Text style={completionStyles.title}>Repeți activitatea?</Text>
+              <Text style={completionStyles.prompt}>
+                Perioada pentru „{repeatCyclePrompt?.subTaskTitle} · {repeatCyclePrompt?.draft?.name}”
+                s-a încheiat. Taskul „{repeatCyclePrompt?.taskTitle}” mai continuă până la
+                {' '}{repeatCyclePrompt?.parentEndDate}. Noul ciclu poate rula între
+                {' '}{repeatCyclePrompt?.nextStart} și {repeatCyclePrompt?.parentEndDate}.
+              </Text>
+              {repeatCyclePrompt?.phase === 'edit' ? (
+                <>
+                  {repeatCyclePrompt?.kind === 'proposal' ? (
+                    <>
+                      <Text style={completionStyles.metricLabel}>Nume propunere</Text>
+                      <TextInput
+                        style={completionStyles.input}
+                        value={repeatCyclePrompt?.draft?.name || ''}
+                        onChangeText={(value) => setRepeatCyclePrompt((current) => ({
+                          ...current,
+                          draft: { ...current.draft, name: value },
+                          error: '',
+                        }))}
+                        placeholder="ex: Citesc 4 cărți"
+                      />
+                      <Text style={completionStyles.metricLabel}>Ținta (câte)</Text>
+                      <TextInput
+                        style={completionStyles.input}
+                        value={repeatCyclePrompt?.draft?.target || ''}
+                        onChangeText={(value) => /^\d*$/.test(value)
+                          && setRepeatCyclePrompt((current) => ({
+                            ...current,
+                            draft: { ...current.draft, target: value },
+                            error: '',
+                          }))}
+                        keyboardType="number-pad"
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <Text style={completionStyles.metricLabel}>Nume</Text>
+                      <TextInput
+                        style={completionStyles.input}
+                        value={repeatCyclePrompt?.draft?.name || ''}
+                        onChangeText={(value) => setRepeatCyclePrompt((current) => ({
+                          ...current,
+                          draft: { ...current.draft, name: value },
+                          error: '',
+                        }))}
+                        placeholder="Nume viciu/material"
+                      />
+                      <Text style={completionStyles.metricLabel}>Cantitate de început</Text>
+                      <TextInput
+                        style={completionStyles.input}
+                        value={repeatCyclePrompt?.draft?.startAmount || ''}
+                        onChangeText={(value) => /^\d*[.,]?\d*$/.test(value)
+                          && setRepeatCyclePrompt((current) => ({
+                            ...current,
+                            draft: { ...current.draft, startAmount: value },
+                            error: '',
+                          }))}
+                        keyboardType="decimal-pad"
+                      />
+                      <Text style={completionStyles.metricLabel}>Cantitate țintă</Text>
+                      <TextInput
+                        style={completionStyles.input}
+                        value={repeatCyclePrompt?.draft?.targetAmount || ''}
+                        onChangeText={(value) => /^\d*[.,]?\d*$/.test(value)
+                          && setRepeatCyclePrompt((current) => ({
+                            ...current,
+                            draft: { ...current.draft, targetAmount: value },
+                            error: '',
+                          }))}
+                        keyboardType="decimal-pad"
+                      />
+                      <Text style={completionStyles.metricLabel}>Unitate</Text>
+                      <TextInput
+                        style={completionStyles.input}
+                        value={repeatCyclePrompt?.draft?.unit || ''}
+                        onChangeText={(value) => setRepeatCyclePrompt((current) => ({
+                          ...current,
+                          draft: { ...current.draft, unit: value },
+                          error: '',
+                        }))}
+                        placeholder="ex: țigări, kg, bucăți"
+                      />
+                    </>
+                  )}
+                  <Text style={completionStyles.metricLabel}>Ora reminderului</Text>
+                  {Platform.OS === 'web' ? (
+                    <input
+                      type="time"
+                      value={repeatCyclePrompt?.draft?.reminderTime || '19:00'}
+                      onChange={(event) => setRepeatCyclePrompt((current) => ({
+                        ...current,
+                        draft: { ...current.draft, reminderTime: event.target.value },
+                        error: '',
+                      }))}
+                      style={{
+                        width: '100%',
+                        border: '1px solid #DDE4F2',
+                        borderRadius: 11,
+                        padding: 12,
+                        marginTop: 9,
+                        backgroundColor: '#fff',
+                      }}
+                    />
+                  ) : (
+                    <TextInput
+                      style={completionStyles.input}
+                      value={repeatCyclePrompt?.draft?.reminderTime || ''}
+                      onChangeText={(value) => setRepeatCyclePrompt((current) => ({
+                        ...current,
+                        draft: { ...current.draft, reminderTime: value },
+                        error: '',
+                      }))}
+                      placeholder="HH:MM"
+                      keyboardType="numeric"
+                      maxLength={5}
+                    />
+                  )}
+                  <Text style={completionStyles.plan}>
+                    Perioada nouă este setată automat la {repeatCyclePrompt?.nextStart} – {repeatCyclePrompt?.parentEndDate}.
+                  </Text>
+                  {!!repeatCyclePrompt?.error && (
+                    <Text style={completionStyles.error}>{repeatCyclePrompt.error}</Text>
+                  )}
+                  <TouchableOpacity
+                    style={completionStyles.primaryButton}
+                    onPress={() => finishRepeatCyclePrompt(true, repeatCyclePrompt.draft)}
+                    accessibilityRole="button"
+                  >
+                    <Text style={completionStyles.primaryText}>Pornește ciclul nou</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={completionStyles.cancelButton}
+                    onPress={() => setRepeatCyclePrompt((current) => ({
+                      ...current,
+                      phase: 'choice',
+                      error: '',
+                    }))}
+                    accessibilityRole="button"
+                  >
+                    <Text style={completionStyles.cancelText}>Înapoi</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <>
+                  {!!repeatCyclePrompt?.error && (
+                    <Text style={completionStyles.error}>{repeatCyclePrompt.error}</Text>
+                  )}
+                  <TouchableOpacity
+                    style={completionStyles.primaryButton}
+                    onPress={() => finishRepeatCyclePrompt(true)}
+                    accessibilityRole="button"
+                  >
+                    <Text style={completionStyles.primaryText}>Da, păstrează setările</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={completionStyles.secondaryButton}
+                    onPress={() => setRepeatCyclePrompt((current) => ({
+                      ...current,
+                      phase: 'edit',
+                      error: '',
+                    }))}
+                    accessibilityRole="button"
+                  >
+                    <Text style={completionStyles.secondaryText}>Da, introdu setări noi</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={completionStyles.cancelButton}
+                    onPress={() => finishRepeatCyclePrompt(false)}
+                    accessibilityRole="button"
+                  >
+                    <Text style={completionStyles.cancelText}>Nu, nu repet</Text>
+                  </TouchableOpacity>
+                </>
+              )}
             </ScrollView>
           </View>
         </View>
